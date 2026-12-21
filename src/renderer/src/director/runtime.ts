@@ -1,5 +1,6 @@
 import { ticker } from '@/engine/ticker';
 import { interpret } from '@/interpret/interpreter';
+import { useEditor } from '@/lyrics/editor-store';
 import { runtime, usePlayback } from '@/state/playback';
 import { useScene } from '@/state/scene';
 import { registry } from '@/visualizations/registry';
@@ -43,7 +44,8 @@ function follow(t: number) {
   const si = sectionIndexAt(interpretation, t);
   if (ci !== d.cueIndex || si !== d.sectionIndex)
     useDirector.setState({ cueIndex: ci, sectionIndex: si });
-  if (d.mode !== 'auto' || ci < 0) return;
+  // While a song is being timed its plan changes with every tap: hold the scene still.
+  if (d.mode !== 'auto' || ci < 0 || useEditor.getState().open) return;
   const cue = plan.cues[ci]!;
   useScene.getState().apply(cue.sceneId, cue.variation, cue.transition);
 }

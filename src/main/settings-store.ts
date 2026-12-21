@@ -11,6 +11,7 @@ export class SettingsStore {
   private data: Settings;
   private readonly file: string;
   private writeTimer: NodeJS.Timeout | null = null;
+  private writing: Promise<void> = Promise.resolve();
 
   constructor(dir = app.getPath('userData')) {
     this.file = join(dir, 'settings.json');
@@ -46,7 +47,12 @@ export class SettingsStore {
     this.writeTimer = setTimeout(() => void this.write(), 400);
   }
 
-  private async write(): Promise<void> {
+  private write(): Promise<void> {
+    this.writing = this.writing.then(() => this.writeNow());
+    return this.writing;
+  }
+
+  private async writeNow(): Promise<void> {
     const tmp = `${this.file}.tmp`;
     try {
       await fs.writeFile(tmp, JSON.stringify(this.data, null, 2), 'utf8');

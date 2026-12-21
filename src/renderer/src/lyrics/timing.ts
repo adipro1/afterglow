@@ -1,5 +1,5 @@
-import type { LyricLine, LyricWord, LyricsDocument } from '@shared/lyrics';
-import { estimateLineMs, tokenize } from './words';
+import type { Draft, LyricLine, LyricWord, LyricsDocument } from '@shared/lyrics';
+import { estimateLineMs, segment, wordWeight } from './words';
 
 /**
  * The timing editor's model. Pure functions over a `Draft`: every edit returns a new draft, so
@@ -7,30 +7,22 @@ import { estimateLineMs, tokenize } from './words';
  * whatever is timed into a playable `LyricsDocument` at any moment (that's the live preview).
  */
 
-export interface DraftWord {
-  text: string;
-  /** null = not tapped yet. */
-  startMs: number | null;
-}
-
-export interface DraftLine {
-  text: string;
-  startMs: number | null;
-  /** An explicit end (a silence after the line). null = until the next line / plausibly sung. */
-  endMs: number | null;
-  words: DraftWord[];
-  singer?: string;
-}
-
-export interface Draft {
-  trackKey: string;
-  lines: DraftLine[];
-  /** Shifts every time on export/preview. Positive = lyrics later. */
-  offsetMs: number;
-  source: LyricsDocument['source'];
-}
+export type { Draft };
+export type DraftLine = Draft['lines'][number];
+export type DraftWord = DraftLine['words'][number];
 
 const MIN_LINE_MS = 120;
+
+/** When a line has plausibly finished: its last timed word, or an estimate from its length. */
+function sungUntil(start: number, words: readonly DraftWord[]): number {
+  const last = words.at(-1)?.startMs;
+  return last !== null && last !== undefined && words.every((w) => w.startMs !== null)
+    ? last + 600
+    : start + estimateLineMs(words.length);
+}
+
+/** An explicit end closer than this to a newly tapped word is left over from old timing. */
+const MIN_WORD_MS = 200;
 
 /* ───────────── Building drafts ───────────── */
 
@@ -39,17 +31,26 @@ export function draftFromDocument(doc: LyricsDocument): Draft {
     trackKey: doc.trackKey,
     offsetMs: 0,
     source: doc.source,
-    lines: doc.lines.map((l) => ({
-      text: l.text,
-      startMs: l.startMs,
-      endMs: l.endMs,
-      // Only real word timing is kept; estimated words would look tapped when they weren't.
-      words:
-        doc.sync === 'word' && l.words?.length
-          ? l.words.map((w) => ({ text: w.text, startMs: w.startMs }))
-          : tokenize(l.text).map((text) => ({ text, startMs: null })),
-      ...(l.singer ? { singer: l.singer } : {}),
-    })),
+    lines: doc.lines.map((l, i) => {
+      // Documents only carry words when the file really timed them.
+      const words = l.words?.length
+        ? l.words.map(({ text, startMs, joined }): DraftWord => ({
+            text,
+            startMs,
+            ...(joined ? { joined } : {}),
+          }))
+        : segment(l.text).map((w): DraftWord => ({ ...w, startMs: null }));
+      // Keep an end only if it says something: when the line would end there anyway, leave it
+      // open so it follows along when the line (or the next one) is re-timed.
+      const natural = Math.min(doc.lines[i + 1]?.startMs ?? Infinity, sungUntil(l.startMs, words));
+      return {
+        text: l.text,
+        startMs: l.startMs,
+        endMs: Math.abs(natural - l.endMs) <= 50 ? null : l.endMs,
+        words,
+        ...(l.singer ? { singer: l.singer } : {}),
+      };
+    }),
   };
 }
 
@@ -69,7 +70,7 @@ export function draftFromText(
         text,
         startMs: null,
         endMs: null,
-        words: tokenize(text).map((w) => ({ text: w, startMs: null })),
+        words: segment(text).map((w) => ({ ...w, startMs: null })),
       })),
   };
 }
@@ -132,7 +133,9 @@ export function stampWord(d: Draft, li: number, wi: number, t: number): Draft {
         words[k] = { ...words[k]!, startMs: null };
     }
     const startMs = wi === 0 ? at : Math.min(l.startMs ?? at, at);
-    return { ...l, words, startMs };
+    // An end from the old timing can't come before (or right on) the word just sung.
+    const endMs = l.endMs !== null && l.endMs < at + MIN_WORD_MS ? null : l.endMs;
+    return { ...l, words, startMs, endMs };
   });
 }
 
@@ -170,6 +173,16 @@ export const timedCount = (d: Draft) => d.lines.filter(isTimed).length;
 export const wordsTimed = (l: DraftLine) =>
   l.words.length > 0 && l.words.every((w) => w.startMs !== null);
 
+/** Lines whose explicit end leaves an audible silence before the next one. */
+export function endsInSilence(d: Draft, i: number): boolean {
+  const end = d.lines[i]?.endMs ?? null;
+  if (end === null) return false;
+  const next = Math.min(
+    ...d.lines.map((l) => (l.startMs !== null && l.startMs >= end ? l.startMs : Infinity)),
+  );
+  return next - end >= 400;
+}
+
 /** The line playing at time t (by its tapped start), for highlighting. */
 export function lineAt(d: Draft, t: number): number {
   let found = -1;
@@ -188,7 +201,6 @@ export function lineAt(d: Draft, t: number): number {
 /** Fill untapped words between tapped neighbours, weighted by word length. */
 function fillWords(words: DraftWord[], start: number, end: number): LyricWord[] {
   const known = words.map((w, i) => (i === 0 && w.startMs === null ? start : w.startMs));
-  const weight = (w: string) => w.replace(/[^\p{L}\p{N}]/gu, '').length + 1.5;
   let i = 0;
   while (i < words.length) {
     if (known[i] !== null) {
@@ -200,7 +212,7 @@ function fillWords(words: DraftWord[], start: number, end: number): LyricWord[] 
     while (b < words.length && known[b] === null) b++;
     const from = known[a]!;
     const to = b < words.length ? known[b]! : from + (end - from) * 0.86;
-    const ws = words.slice(a, b).map((w) => weight(w.text));
+    const ws = words.slice(a, b).map((w) => wordWeight(w.text));
     const total = ws.reduce((x, y) => x + y, 0);
     let acc = 0;
     for (let k = a + 1; k < b; k++) {
@@ -212,7 +224,12 @@ function fillWords(words: DraftWord[], start: number, end: number): LyricWord[] 
   return words.map((w, k) => {
     const s = Math.min(known[k]!, end);
     const next = k + 1 < words.length ? Math.min(known[k + 1]!, end) : end;
-    return { text: w.text, startMs: s, endMs: Math.max(s, next) };
+    return {
+      text: w.text,
+      startMs: s,
+      endMs: Math.max(s, next),
+      ...(w.joined ? { joined: true } : {}),
+    };
   });
 }
 
@@ -225,30 +242,19 @@ export function draftToDocument(d: Draft, durationMs = Infinity): LyricsDocument
   const lines: LyricLine[] = timed.map(({ l, start }, i) => {
     const next = timed[i + 1]?.start ?? durationMs;
     const tapped = l.words.filter((w) => w.startMs !== null);
-    const lastTapped = tapped.length
-      ? Math.max(...tapped.map((w) => w.startMs! + d.offsetMs))
-      : null;
-    const sungUntil =
-      lastTapped !== null && tapped.length === l.words.length
-        ? lastTapped + 600
-        : start + estimateLineMs(l.words.length);
-    let end = l.endMs !== null ? l.endMs + d.offsetMs : Math.min(next, sungUntil);
+    const shifted = l.words.map((w) => ({
+      ...w,
+      startMs: w.startMs === null ? null : w.startMs + d.offsetMs,
+    }));
+    // Never past the next line: two lines on screen at once would fight for the eye.
+    let end = Math.min(next, l.endMs !== null ? l.endMs + d.offsetMs : sungUntil(start, shifted));
     end = Math.min(
       Math.max(end, start + MIN_LINE_MS),
       Number.isFinite(durationMs) ? durationMs : end,
     );
     if (end <= start) end = start + MIN_LINE_MS;
     const hasWordTiming = tapped.length > 0;
-    const words = hasWordTiming
-      ? fillWords(
-          l.words.map((w) => ({
-            ...w,
-            startMs: w.startMs === null ? null : w.startMs + d.offsetMs,
-          })),
-          start,
-          end,
-        )
-      : undefined;
+    const words = hasWordTiming ? fillWords(shifted, start, end) : undefined;
     return {
       id: `${d.trackKey}-t${i}`,
       startMs: start,

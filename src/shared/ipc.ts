@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LyricsDocumentSchema } from './lyrics';
+import { DraftSchema, LyricsDocumentSchema } from './lyrics';
 
 /** Every IPC channel name lives here so main, preload and renderer can't drift apart. */
 export const IpcChannels = {
@@ -28,7 +28,7 @@ export const WindowStateSchema = z.object({
 export type WindowState = z.infer<typeof WindowStateSchema>;
 
 /** Lyrics the user imported or timed, kept in their app-data folder (never in the repo). */
-export const StoredLyricsSchema = z.object({
+const LyricsVersionSchema = z.object({
   doc: LyricsDocumentSchema.extend({
     trackKey: z.string().min(1).max(512),
     lines: LyricsDocumentSchema.shape.lines.max(5000),
@@ -36,7 +36,14 @@ export const StoredLyricsSchema = z.object({
   savedAt: z.number(),
   /** The file it came from, for display ("my-song.lrc"). Name only — never a path. */
   fileName: z.string().max(260).optional(),
+  /** The timing editor's working copy, including lines and words not timed yet. */
+  draft: DraftSchema.optional(),
 });
+export const StoredLyricsSchema = LyricsVersionSchema.extend({
+  /** What these lyrics replaced, so an import can always be undone. One step is kept. */
+  previous: LyricsVersionSchema.optional(),
+});
+export type LyricsVersion = z.infer<typeof LyricsVersionSchema>;
 export type StoredLyrics = z.infer<typeof StoredLyricsSchema>;
 
 export const TrackKeySchema = z.string().min(1).max(512);

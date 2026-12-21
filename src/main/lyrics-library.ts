@@ -11,6 +11,8 @@ import { StoredLyricsSchema, type StoredLyrics } from '@shared/ipc';
  */
 export class LyricsLibrary {
   private readonly dir: string;
+  /** Writes run one after another, so two quick saves can never mix. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(base = app.getPath('userData')) {
     this.dir = join(base, 'lyrics');
@@ -46,15 +48,25 @@ export class LyricsLibrary {
     return out;
   }
 
-  async save(entry: StoredLyrics): Promise<void> {
+  save(entry: StoredLyrics): Promise<void> {
+    return this.enqueue(() => this.write(entry));
+  }
+
+  remove(trackKey: string): Promise<void> {
+    return this.enqueue(() => fs.rm(this.fileFor(trackKey), { force: true }));
+  }
+
+  private enqueue<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(job);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async write(entry: StoredLyrics): Promise<void> {
     await fs.mkdir(this.dir, { recursive: true });
     const file = this.fileFor(entry.doc.trackKey);
     const tmp = `${file}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(entry), 'utf8');
     await fs.rename(tmp, file);
-  }
-
-  async remove(trackKey: string): Promise<void> {
-    await fs.rm(this.fileFor(trackKey), { force: true });
   }
 }

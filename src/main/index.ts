@@ -1,4 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  session,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+} from 'electron';
 import { promises as fs } from 'node:fs';
 import {
   IpcChannels,
@@ -13,7 +21,8 @@ import { SettingsStore } from './settings-store';
 import { createMainWindow, getWindowState } from './window';
 
 // Tests isolate app data so they never touch the owner's real settings.
-const userDataOverride = process.env['AFTERGLOW_USER_DATA'];
+// Environment switches only exist while developing: an installed app ignores them.
+const userDataOverride = app.isPackaged ? undefined : process.env['AFTERGLOW_USER_DATA'];
 if (userDataOverride) app.setPath('userData', userDataOverride);
 
 // Never let Windows/Chromium demote the renderer to a low-priority "background" process when
@@ -26,6 +35,15 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   let mainWindow: BrowserWindow | null = null;
 
+  /** Only the app's own page may talk to the main process. */
+  const trusted = (event: IpcMainEvent | IpcMainInvokeEvent) =>
+    !!mainWindow && event.senderFrame === mainWindow.webContents.mainFrame;
+  const handle = (channel: string, fn: (event: IpcMainInvokeEvent, raw: unknown) => unknown) =>
+    ipcMain.handle(channel, (event, raw: unknown) => {
+      if (!trusted(event)) throw new Error('Not allowed.');
+      return fn(event, raw);
+    });
+
   app.on('second-instance', () => {
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -35,11 +53,14 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     app.setAppUserModelId('com.afterglow.app');
     const settings = new SettingsStore();
+    // The page never needs the camera, microphone, location or notifications.
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, allow) => allow(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
 
     ipcMain.on(IpcChannels.windowCommand, (event, raw: unknown) => {
       const cmd = WindowCommandSchema.safeParse(raw);
       const win = BrowserWindow.fromWebContents(event.sender);
-      if (!cmd.success || !win) return;
+      if (!cmd.success || !win || !trusted(event)) return;
       switch (cmd.data) {
         case 'minimize':
           win.minimize();
@@ -57,23 +78,23 @@ if (!app.requestSingleInstanceLock()) {
       }
     });
 
-    ipcMain.handle(IpcChannels.windowStateRequest, (event): WindowState | null => {
+    handle(IpcChannels.windowStateRequest, (event): WindowState | null => {
       const win = BrowserWindow.fromWebContents(event.sender);
       return win ? getWindowState(win) : null;
     });
 
     const library = new LyricsLibrary();
-    ipcMain.handle(IpcChannels.lyricsList, () => library.list());
-    ipcMain.handle(IpcChannels.lyricsSave, (_e, raw: unknown) => {
+    handle(IpcChannels.lyricsList, () => library.list());
+    handle(IpcChannels.lyricsSave, (_e, raw) => {
       const entry = StoredLyricsSchema.safeParse(raw);
       if (!entry.success) throw new Error('Those lyrics could not be saved (invalid data).');
       return library.save(entry.data);
     });
-    ipcMain.handle(IpcChannels.lyricsRemove, (_e, raw: unknown) => {
+    handle(IpcChannels.lyricsRemove, (_e, raw) => {
       const key = TrackKeySchema.safeParse(raw);
       if (key.success) return library.remove(key.data);
     });
-    ipcMain.handle(IpcChannels.lyricsExport, async (event, raw: unknown) => {
+    handle(IpcChannels.lyricsExport, async (event, raw) => {
       const file = LyricsExportSchema.safeParse(raw);
       const win = BrowserWindow.fromWebContents(event.sender);
       if (!file.success || !win) return false;
@@ -95,7 +116,16 @@ if (!app.requestSingleInstanceLock()) {
     mainWindow = createMainWindow(settings);
     mainWindow.on('closed', () => (mainWindow = null));
 
-    app.on('before-quit', () => void settings.flush());
+    // Wait for the last settings write (the window position) before really quitting.
+    let flushed = false;
+    app.on('before-quit', (event) => {
+      if (flushed) return;
+      event.preventDefault();
+      void settings.flush().finally(() => {
+        flushed = true;
+        app.quit();
+      });
+    });
   });
 
   app.on('window-all-closed', () => app.quit());

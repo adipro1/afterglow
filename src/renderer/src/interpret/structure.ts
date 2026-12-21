@@ -1,5 +1,6 @@
 import type { LyricLine } from '@shared/lyrics';
 import type { SectionKind } from '@shared/interpretation';
+import { tokenize } from '@/lyrics/words';
 
 /**
  * Structure pass: split a song into sections (intro, verses, choruses, bridge, outro,
@@ -33,16 +34,18 @@ export interface RawSection {
 
 /** Lowercase words without punctuation (apostrophes dropped: "don't" → "dont"). */
 export const normWords = (s: string): string[] =>
-  s
-    .toLowerCase()
-    .replace(/['’]/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
-    .filter(Boolean);
+  tokenize(
+    s
+      .toLowerCase()
+      .replace(/['’]/g, '')
+      .replace(/[^\p{L}\p{N}\p{M}\s]/gu, ' '),
+  );
 
 /** Overlap of two word lists as a share of the longer one (order-insensitive, counts repeats). */
 export function lineSimilarity(a: readonly string[], b: readonly string[]): number {
   if (!a.length || !b.length) return 0;
+  // Lines of very different length can't be the same line (and most pairs end here).
+  if (Math.min(a.length, b.length) / Math.max(a.length, b.length) < 0.5) return 0;
   const counts = new Map<string, number>();
   for (const w of a) counts.set(w, (counts.get(w) ?? 0) + 1);
   let shared = 0;
@@ -98,12 +101,13 @@ export function analyseStructure(
   }
 
   // Which lines recur somewhere outside their own block?
-  const blockOf = (i: number) => blocks.findIndex((b) => i >= b.from && i < b.to);
+  const blockIndex = new Int32Array(n);
+  blocks.forEach((b, k) => blockIndex.fill(k, b.from, b.to));
   const recursElsewhere = (i: number) =>
     words.some(
       (w, j) =>
         j !== i &&
-        blockOf(j) !== blockOf(i) &&
+        blockIndex[j] !== blockIndex[i] &&
         lineSimilarity(words[i]!, w) >= STRUCTURE.lineSimilarity,
     );
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { importDropped } from '@/lyrics/importer';
-import { report } from './LyricsPanel';
+import { report, reportSkipped } from './LyricsPanel';
 
 /**
  * Drop audio or lyrics anywhere on the window. Electron would otherwise navigate to a dropped
@@ -33,7 +33,7 @@ export function DropTarget() {
       depth = 0;
       setOver(false);
       const files = [...(e.dataTransfer?.files ?? [])];
-      if (files.length) void importDropped(files).then((rs) => rs.forEach(report));
+      if (files.length) void importDropped(files, reportSkipped).then((rs) => rs.forEach(report));
     };
     window.addEventListener('dragenter', enter);
     window.addEventListener('dragover', overFn);

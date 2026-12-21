@@ -149,6 +149,37 @@ function* history() {
   }
 }
 
+/**
+ * Commits up to here were made before author emails were checked; the owner decided to leave that
+ * history as it is. Every commit after it must use a private address.
+ */
+const EMAIL_BASELINE = '4a30405da';
+
+/** Author/committer addresses are as public as the files. Checks every commit since the baseline. */
+export function badCommitEmails(log) {
+  const found = [];
+  for (const row of log.split('\n').filter(Boolean)) {
+    const [sha, ...emails] = row.split('\t');
+    for (const e of new Set(emails))
+      if (e && !ALLOWED_EMAIL.test(e))
+        found.push({
+          path: `(commit ${sha})`,
+          line: 0,
+          why: `commit made with a personal email address (${mask(e)})`,
+        });
+  }
+  return found;
+}
+
+function historyEmails() {
+  const range = ['--all'];
+  if (spawnSync('git', ['cat-file', '-e', `${EMAIL_BASELINE}^{commit}`]).status === 0)
+    range.push(`^${EMAIL_BASELINE}`);
+  // On a pull request CI checks out a temporary merge commit GitHub makes itself; it is never kept.
+  if (process.env.GITHUB_EVENT_NAME === 'pull_request') range.push('--no-merges');
+  return badCommitEmails(git(['log', '--format=%h%x09%ae%x09%ce', ...range]).toString('utf8'));
+}
+
 function checkAuthorEmail() {
   const r = spawnSync('git', ['config', 'user.email'], { encoding: 'utf8' });
   const email = r.stdout.trim();
@@ -180,7 +211,11 @@ function main() {
     : args.has('--staged')
       ? staged()
       : tracked(root);
-  const problems = args.has('--staged') ? checkAuthorEmail() : [];
+  const problems = args.has('--staged')
+    ? checkAuthorEmail()
+    : args.has('--history')
+      ? historyEmails()
+      : [];
   let files = 0;
   for (const [p, buf] of source) {
     files++;

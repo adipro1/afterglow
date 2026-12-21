@@ -36,6 +36,8 @@ export interface ControllablePlaybackSource extends PlaybackSource {
   /** Sources with a queue (demo songs, several opened files). */
   next?(): void;
   previous?(): void;
+  /** While true, the end of the song stops playback instead of moving on (timing editor). */
+  stayOnTrack?: boolean;
 }
 
 export function isControllable(s: PlaybackSource): s is ControllablePlaybackSource {

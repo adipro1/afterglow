@@ -18,6 +18,14 @@ export default defineConfig({
     resolve: {
       alias: { ...shared, '@': resolve(__dirname, 'src/renderer/src') },
     },
-    plugins: [react()],
+    plugins: [
+      react(),
+      {
+        // The dev server needs a websocket for hot reload; the built app talks to nobody.
+        name: 'afterglow-strict-csp',
+        apply: 'build',
+        transformIndexHtml: (html) => html.replace(' ws://localhost:* http://localhost:*', ''),
+      },
+    ],
   },
 });

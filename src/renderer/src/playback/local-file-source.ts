@@ -20,6 +20,15 @@ export interface LocalAudioFile {
   size: number;
   /** A blob: URL for the file's bytes (the renderer never sees a disk path). */
   url: string;
+  /** Identity that survives renaming (see `audio-file.ts`). Defaults to name + size. */
+  key?: string;
+  /** From the file's own tags, when it has them. */
+  title?: string;
+  artists?: string[];
+  album?: string;
+  durationMs?: number;
+  /** A blob: URL for the embedded cover. */
+  artworkUrl?: string;
 }
 
 export interface LocalFileOptions {
@@ -27,6 +36,8 @@ export interface LocalFileOptions {
   revoke?: (url: string) => void;
   reportIntervalMs?: number;
   now?: () => number;
+  /** A file in the queue couldn't be played and was skipped. */
+  onSkipped?: (name: string) => void;
 }
 
 /** Small, stable hash for track keys (FNV-1a). */
@@ -39,20 +50,23 @@ function fnv(s: string): string {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
+/** The key used when a file can't be fingerprinted (and by versions before 0.2). */
+export const localTrackKey = (f: { name: string; size: number }) =>
+  `local:${fnv(`${f.name}|${f.size}`)}`;
+
 /** "Artist - Title.mp3" → { title, artists }. Anything else → the file name as the title. */
-export function trackFromFile(
-  file: Pick<LocalAudioFile, 'name' | 'size'>,
-  durationMs: number,
-): TrackRef {
+export function trackFromFile(file: Omit<LocalAudioFile, 'url'>, durationMs: number): TrackRef {
   const base = file.name
     .replace(/\.[a-z0-9]{1,5}$/i, '')
     .replace(/_/g, ' ')
     .trim();
   const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(base);
   return {
-    key: `local:${fnv(`${file.name}|${file.size}`)}`,
-    title: (m ? m[2]! : base) || 'Untitled',
-    artists: m ? [m[1]!] : ['Local file'],
+    key: file.key ?? localTrackKey(file),
+    title: file.title ?? ((m ? m[2]! : base) || 'Untitled'),
+    artists: file.artists ?? (m ? [m[1]!] : ['Unknown artist']),
+    ...(file.album ? { album: file.album } : {}),
+    ...(file.artworkUrl ? { artworkUrl: file.artworkUrl } : {}),
     durationMs: Math.max(1, Math.round(durationMs)),
   };
 }
@@ -63,6 +77,7 @@ export function trackFromFile(
  */
 export class LocalFilePlaybackSource implements ControllablePlaybackSource {
   readonly kind = 'local-file' as const;
+  stayOnTrack = false;
   /** Resolves once the first file is ready to play (rejects if it can't be decoded). */
   readonly ready: Promise<void>;
   private readonly media: MediaLike;
@@ -77,6 +92,12 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
   private resolveReady!: () => void;
   private rejectReady!: (e: Error) => void;
   private settled = false;
+  private readonly broken = new Set<number>();
+  /** Should be playing (kept separately: a failed file reports itself as paused). */
+  private wantPlay = false;
+  /** Looking for the length of a file that doesn't state it, by jumping to its end. */
+  private probing = false;
+  private readonly onSkipped: (name: string) => void;
 
   constructor(
     private readonly files: readonly LocalAudioFile[],
@@ -87,6 +108,7 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
     this.revoke = opts.revoke ?? ((url) => URL.revokeObjectURL(url));
     this.interval = opts.reportIntervalMs ?? 250;
     this.now = opts.now ?? (() => performance.now());
+    this.onSkipped = opts.onSkipped ?? (() => undefined);
     this.tracks = files.map(() => null);
     this.ready = new Promise((res, rej) => {
       this.resolveReady = res;
@@ -100,29 +122,37 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
       this.off.push(() => this.media.removeEventListener(type, fn));
     };
     on('loadedmetadata', () => {
-      const f = this.files[this.index]!;
       const d = this.media.duration;
-      this.tracks[this.index] = trackFromFile(f, Number.isFinite(d) && d > 0 ? d * 1000 : 1);
-      if (!this.settled) {
-        this.settled = true;
-        this.resolveReady();
-      }
-      this.publish(true);
-    });
-    on('error', () => {
-      if (!this.settled) {
-        this.settled = true;
-        this.rejectReady(new Error(`"${this.files[this.index]!.name}" can't be played.`));
+      const known = Number.isFinite(d) && d > 0 ? d * 1000 : this.files[this.index]!.durationMs;
+      if (known) this.opened(known);
+      else {
+        // Recordings often don't store their length: the player finds it by going to the end.
+        this.probing = true;
+        this.media.currentTime = 1e7;
       }
     });
+    on('durationchange', () => {
+      const d = this.media.duration;
+      if (!Number.isFinite(d) || d <= 0) return;
+      if (this.probing) this.probed(d * 1000);
+    });
+    on('error', () => this.failed());
     on('play', () => this.publish(true));
     on('pause', () => this.publish(true));
-    on('seeked', () => this.publish(true));
+    on('seeked', () => {
+      if (this.probing) this.probed(this.media.currentTime * 1000);
+      else this.publish(true);
+    });
     on('ended', () => {
-      if (this.index < this.files.length - 1) {
-        this.select(this.index + 1);
-        void this.media.play();
-      } else this.publish(true);
+      if (this.probing) return;
+      const next = this.stayOnTrack ? -1 : this.nextPlayable(this.index + 1, 1, false);
+      if (next >= 0) {
+        this.load(next);
+        this.play();
+      } else {
+        this.wantPlay = false;
+        this.publish(true);
+      }
     });
     this.load(0);
   }
@@ -142,10 +172,13 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
   }
 
   play(): void {
+    this.wantPlay = true;
+    if (this.probing || this.broken.has(this.index)) return;
     void Promise.resolve(this.media.play()).catch(() => undefined);
   }
 
   pause(): void {
+    this.wantPlay = false;
     this.media.pause();
   }
 
@@ -156,20 +189,20 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
   }
 
   next(): void {
-    if (this.files.length > 1) this.select((this.index + 1) % this.files.length);
+    const i = this.nextPlayable(this.index + 1, 1, true);
+    if (i >= 0 && i !== this.index) this.select(i);
   }
 
   previous(): void {
-    if (this.media.currentTime > 3) this.seek(0);
-    else if (this.files.length > 1)
-      this.select((this.index - 1 + this.files.length) % this.files.length);
-    else this.seek(0);
+    const i = this.nextPlayable(this.index - 1, -1, true);
+    if (this.media.currentTime > 3 || i < 0 || i === this.index) this.seek(0);
+    else this.select(i);
   }
 
   select(index: number): void {
-    const wasPlaying = !this.media.paused;
+    const resume = this.wantPlay;
     this.load(Math.max(0, Math.min(index, this.files.length - 1)));
-    if (wasPlaying) this.play();
+    if (resume) this.play();
   }
 
   dispose(): void {
@@ -179,11 +212,64 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
     for (const off of this.off) off();
     this.media.removeAttribute?.('src');
     this.media.load?.();
-    for (const f of this.files) this.revoke(f.url);
+    for (const f of this.files) {
+      this.revoke(f.url);
+      if (f.artworkUrl) this.revoke(f.artworkUrl);
+    }
+  }
+
+  /** The file is open and its length known: it can be shown and played. */
+  private opened(durationMs: number) {
+    this.tracks[this.index] = trackFromFile(this.files[this.index]!, durationMs);
+    if (!this.settled) {
+      this.settled = true;
+      this.resolveReady();
+    }
+    this.publish(true);
+  }
+
+  private probed(durationMs: number) {
+    this.probing = false;
+    this.media.currentTime = 0;
+    this.opened(durationMs);
+    if (this.wantPlay) this.play();
+  }
+
+  /** This file can't be played: move on to one that can, or stop honestly. */
+  private failed() {
+    if (this.broken.has(this.index)) return;
+    this.broken.add(this.index);
+    this.probing = false;
+    const name = this.files[this.index]!.name;
+    const next = this.nextPlayable(this.index + 1, 1, true);
+    if (next >= 0) {
+      this.onSkipped(name);
+      this.load(next);
+      if (this.wantPlay) this.play();
+      return;
+    }
+    this.wantPlay = false;
+    if (!this.settled) {
+      this.settled = true;
+      this.rejectReady(new Error(`"${name}" can't be played.`));
+    } else this.onSkipped(name);
+  }
+
+  /** The next file (in direction `dir`) that isn't known to be broken, or -1. */
+  private nextPlayable(from: number, dir: 1 | -1, wrap: boolean): number {
+    const n = this.files.length;
+    for (let k = 0; k < n; k++) {
+      const raw = from + k * dir;
+      if (!wrap && (raw < 0 || raw >= n)) return -1;
+      const i = ((raw % n) + n) % n;
+      if (!this.broken.has(i)) return i;
+    }
+    return -1;
   }
 
   private load(index: number) {
     this.index = index;
+    this.probing = false;
     this.media.src = this.files[index]!.url;
     this.media.load?.();
   }
@@ -199,7 +285,7 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
   }
 
   private publish(exact: boolean) {
-    if (!this.track) return;
+    if (!this.track || this.probing) return;
     const s = this.snapshot(exact);
     for (const l of this.listeners) l(s);
   }

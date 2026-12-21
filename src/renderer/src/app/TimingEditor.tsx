@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { EdgePanel } from '@/design/EdgePanel';
 import { Icon } from '@/design/Icon';
 import { useTicker } from '@/engine/ticker';
-import { editor, useEditor } from '@/lyrics/editor-store';
-import { lineAt, timedCount, wordsTimed } from '@/lyrics/timing';
+import { editor, isOnSong, useEditor } from '@/lyrics/editor-store';
+import { endsInSilence, lineAt, timedCount, wordsTimed } from '@/lyrics/timing';
 import { runtime, usePlayback } from '@/state/playback';
 import { toast } from './toast-store';
 import { useUi } from './ui';
@@ -29,7 +29,8 @@ export function TimingEditor() {
   const mode = useEditor((s) => s.mode);
   const dirty = useEditor((s) => s.dirty);
   const canUndo = useEditor((s) => s.past.length > 0);
-  const track = usePlayback((s) => s.track);
+  const track = useEditor((s) => s.track);
+  const onSong = usePlayback((s) => s.track?.key) === track?.key;
   const [playing, setPlaying] = useState(-1);
   const playingRef = useRef(-1);
   const listRef = useRef<HTMLOListElement>(null);
@@ -56,10 +57,25 @@ export function TimingEditor() {
     row?.scrollIntoView({ block: 'nearest' });
   }, [cursor.line, open]);
 
-  const save = async () => {
-    if (await editor.save())
-      toast('Timing saved. These lyrics now play with this song.', 'success');
-    else toast('Tap at least one line before saving.', 'warning');
+  /** True when it's safe to close: saved, or kept for later. */
+  const save = async (): Promise<boolean> => {
+    try {
+      if (await editor.save()) {
+        const d = useEditor.getState().draft;
+        const left = d ? d.lines.length - timedCount(d) : 0;
+        toast(
+          'Timing saved. These lyrics now play with this song.',
+          'success',
+          left
+            ? `${left} line${left === 1 ? ' is' : 's are'} still untimed; they’re kept here.`
+            : null,
+        );
+      } else toast('Nothing is timed yet. The words are kept for next time you press T.');
+      return true;
+    } catch {
+      toast('Your timing couldn’t be saved. It is still here — try again.', 'error');
+      return false;
+    }
   };
 
   const exportLrc = async () => {
@@ -72,13 +88,15 @@ export function TimingEditor() {
     if (saved) toast('Lyrics exported.', 'success');
   };
 
-  const close = () => {
-    if (useEditor.getState().dirty && !confirmClose) {
-      setConfirmClose(true);
-      return;
-    }
+  const finish = (discard = false) => {
     setConfirmClose(false);
-    editor.close();
+    editor.close({ discard });
+  };
+  /** Esc asks once; Esc again goes back to editing (only the Discard button throws work away). */
+  const close = () => {
+    if (confirmClose) setConfirmClose(false);
+    else if (useEditor.getState().dirty) setConfirmClose(true);
+    else finish();
   };
 
   // Editor keys win over the app's shortcuts while it's open (capture phase).
@@ -87,6 +105,15 @@ export function TimingEditor() {
     const onKey = (e: KeyboardEvent) => {
       const at = runtime.position(e.timeStamp);
       const ctrl = e.ctrlKey || e.metaKey;
+      // A button reached with Tab is pressed with Enter or Space like any other. (After a mouse
+      // click the focus is only a leftover, and Enter keeps tapping.)
+      const focused = document.activeElement;
+      if (
+        (e.key === 'Enter' || e.key === ' ') &&
+        focused instanceof HTMLElement &&
+        focused.matches('button:focus-visible')
+      )
+        return;
       let handled = true;
       if (ctrl && (e.key === 'z' || e.key === 'Z')) {
         if (e.shiftKey) editor.redo();
@@ -95,7 +122,8 @@ export function TimingEditor() {
       else if (ctrl && (e.key === 's' || e.key === 'S')) void save();
       else if (ctrl || e.altKey) handled = false;
       else if (e.key === 'Enter' && !e.repeat) {
-        if (e.shiftKey) editor.endTap(at);
+        if (!isOnSong()) toast(`Play “${track?.title}” to time it.`, 'warning');
+        else if (e.shiftKey) editor.endTap(at);
         else editor.tap(at);
       } else if (e.key === 'Backspace') editor.back();
       else if (e.key === 'ArrowUp') editor.move(-1);
@@ -106,6 +134,8 @@ export function TimingEditor() {
       else if (e.key === '}') editor.nudge(250);
       else if (e.key === 'w' || e.key === 'W') editor.toggleMode();
       else if (e.key === 'Escape') close();
+      else if (e.key === 't' || e.key === 'T')
+        handled = true; // already open
       else handled = false;
       if (handled) {
         e.preventDefault();
@@ -125,6 +155,8 @@ export function TimingEditor() {
       intensity="quiet"
       radius={14}
       data-testid="timing-editor"
+      role="region"
+      aria-label="Timing editor"
     >
       <div className="side-panel__head">
         <span className="caps">Timing</span>
@@ -152,6 +184,10 @@ export function TimingEditor() {
         <span className={dirty ? 'te-dirty' : 'te-saved'}>{dirty ? 'Unsaved' : 'Saved'}</span>
       </div>
 
+      {!onSong && (
+        <p className="te-away">Another song is playing. Go back to “{track?.title}” to time it.</p>
+      )}
+
       {draft.lines.length === 0 ? (
         <p className="te-empty">
           No lyrics to time yet. Import a plain-text (.txt) file of the words from the Lyrics panel
@@ -165,6 +201,7 @@ export function TimingEditor() {
               <li
                 key={i}
                 data-index={i}
+                aria-current={isCursor ? 'true' : undefined}
                 className={[
                   'te-line',
                   isCursor ? 'is-cursor' : '',
@@ -184,12 +221,12 @@ export function TimingEditor() {
                           key={wi}
                           className={`te-word ${w.startMs !== null ? 'is-timed' : ''} ${isCursor && wi === cursor.word ? 'is-next' : ''}`}
                         >
-                          {w.text}{' '}
+                          {l.words[wi + 1]?.joined ? w.text : `${w.text} `}
                         </span>
                       ))
                     : l.text}
                 </span>
-                {l.endMs !== null && (
+                {endsInSilence(draft, i) && (
                   <span className="te-end" title="Ends with a silence">
                     ⏎
                   </span>
@@ -257,17 +294,11 @@ export function TimingEditor() {
             <span className="te-confirm">Unsaved changes.</span>
             <button
               className="btn btn--primary"
-              onClick={() => void save().then(() => editor.close())}
+              onClick={() => void save().then((ok) => ok && finish())}
             >
               Save &amp; close
             </button>
-            <button
-              className="btn btn--quiet"
-              onClick={() => {
-                setConfirmClose(false);
-                editor.close();
-              }}
-            >
+            <button className="btn btn--quiet" onClick={() => finish(true)}>
               Discard
             </button>
           </>

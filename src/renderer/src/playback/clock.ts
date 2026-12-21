@@ -165,7 +165,7 @@ export class PlaybackClock {
         this.corrMs = 0;
       } else {
         // Proportional to the error, capped: tiny errors use tiny deviations.
-        const dev = Math.min(this.maxDev * (mag > 300 ? 4 : 1), mag / this.correction);
+        const dev = Math.min(this.maxDev, mag / this.correction);
         this.rate = error > 0 ? 1 - dev : 1 + dev;
         this.corrMs = mag / dev;
       }

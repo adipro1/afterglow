@@ -20,7 +20,7 @@ export const Words = memo(function Words({
   attr,
   initial,
 }: {
-  words: readonly Pick<LyricWord, 'text'>[];
+  words: readonly Pick<LyricWord, 'text' | 'joined'>[];
   wordClass: string;
   /** The data attribute (without `data-`) that carries the word's state. */
   attr: string;
@@ -31,7 +31,7 @@ export const Words = memo(function Words({
     <>
       {words.map((w, i) => (
         <span key={i}>
-          {i > 0 && ' '}
+          {i > 0 && !w.joined && ' '}
           <span className={wordClass} {...data}>
             {w.text}
           </span>

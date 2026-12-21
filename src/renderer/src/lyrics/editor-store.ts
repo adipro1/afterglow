@@ -1,8 +1,10 @@
 import { create } from 'zustand';
-import type { LyricsDocument } from '@shared/lyrics';
+import type { LyricsDocument, TrackRef } from '@shared/lyrics';
+import { isControllable } from '@/playback/types';
 import { runtime, setDraftLyrics, usePlayback } from '@/state/playback';
 import { toLrc } from './formats';
 import { lyricsLibrary } from './library';
+import { recovery } from './recovery';
 import {
   clearLine,
   clearWord,
@@ -21,8 +23,17 @@ import {
 
 export type TapMode = 'lines' | 'words';
 
+/** One undo step: the draft and where the cursor was, so undo-then-tap times the right line. */
+interface Step {
+  draft: Draft;
+  cursor: { line: number; word: number };
+  selected: number;
+}
+
 interface EditorState {
   open: boolean;
+  /** The song being timed. It stays this song even if something else starts playing. */
+  track: TrackRef | null;
   draft: Draft | null;
   /** Next line (and word, in word mode) a tap will time. */
   cursor: { line: number; word: number };
@@ -32,14 +43,15 @@ interface EditorState {
   dirty: boolean;
   /** File name the lyrics came from (kept when saving). */
   fileName: string | null;
-  past: Draft[];
-  future: Draft[];
+  past: Step[];
+  future: Step[];
 }
 
 const HISTORY = 200;
 
 export const useEditor = create<EditorState>(() => ({
   open: false,
+  track: null,
   draft: null,
   cursor: { line: 0, word: 0 },
   selected: -1,
@@ -50,7 +62,22 @@ export const useEditor = create<EditorState>(() => ({
   future: [],
 }));
 
-const durationMs = () => usePlayback.getState().track?.durationMs ?? Infinity;
+const durationMs = () => useEditor.getState().track?.durationMs ?? Infinity;
+
+const step = (s: EditorState): Step => ({
+  draft: s.draft!,
+  cursor: s.cursor,
+  selected: s.selected,
+});
+
+/** Is the song being timed the one that's playing? (Taps on any other song would be nonsense.) */
+export const isOnSong = () => usePlayback.getState().track?.key === useEditor.getState().track?.key;
+
+/** Stop at the end of the song instead of moving on while it is being timed. */
+function holdSong(on: boolean) {
+  const src = runtime.source;
+  if (isControllable(src)) src.stayOnTrack = on;
+}
 
 /** Show the draft live on the stage, exactly as it would play. */
 function preview(d: Draft | null) {
@@ -65,11 +92,12 @@ function commit(next: Draft, patch: Partial<EditorState> = {}) {
   }
   useEditor.setState({
     draft: next,
-    past: [...s.past.slice(-HISTORY + 1), s.draft],
+    past: [...s.past.slice(-HISTORY + 1), step(s)],
     future: [],
     dirty: true,
     ...patch,
   });
+  recovery.keep({ draft: next, fileName: s.fileName });
   preview(next);
 }
 
@@ -81,47 +109,77 @@ const now = () => runtime.position(performance.now());
 
 export const editor = {
   /** Open the editor on existing lyrics (to adjust them) or on untimed text (to time it). */
-  openWith(source: { doc: LyricsDocument } | { lines: string[] }, fileName: string | null = null) {
+  openWith(
+    source: { doc: LyricsDocument } | { draft: Draft; dirty?: boolean } | { lines: string[] },
+    fileName: string | null = null,
+  ) {
     const track = usePlayback.getState().track;
     if (!track) return;
-    const draft =
-      'doc' in source
-        ? { ...draftFromDocument(source.doc), trackKey: track.key }
-        : draftFromText(track.key, source.lines, {
-            provider: 'imported',
-            ...(fileName ? { attribution: fileName } : {}),
-          });
+    const draft: Draft =
+      'draft' in source
+        ? source.draft
+        : 'doc' in source
+          ? { ...draftFromDocument(source.doc), trackKey: track.key }
+          : draftFromText(track.key, source.lines, {
+              provider: 'imported',
+              ...(fileName ? { attribution: fileName } : {}),
+            });
     const firstUntimed = draft.lines.findIndex((l) => l.startMs === null);
     useEditor.setState({
       open: true,
+      track,
       draft,
       cursor: { line: firstUntimed < 0 ? 0 : firstUntimed, word: 0 },
       selected: -1,
       mode: 'lines',
-      dirty: 'lines' in source,
+      dirty: 'lines' in source ? draft.lines.length > 0 : 'draft' in source && !!source.dirty,
       fileName,
       past: [],
       future: [],
     });
+    holdSong(true);
+    if (useEditor.getState().dirty) recovery.keep({ draft, fileName });
     preview(draft);
   },
 
   /** Open on whatever the current song has (or an empty draft if nothing). */
-  openForCurrent() {
-    const { lyrics, lyricsFileName } = usePlayback.getState();
-    if (lyrics && lyrics.lines.length) editor.openWith({ doc: lyrics }, lyricsFileName);
+  openForCurrent(): 'opened' | 'recovered' | 'already-open' {
+    // Never rebuild a draft from its own preview: that only contains the timed lines.
+    if (useEditor.getState().open) return 'already-open';
+    const { track, lyrics, lyricsFileName } = usePlayback.getState();
+    const unsaved = track && recovery.get(track.key);
+    if (unsaved) {
+      editor.openWith({ draft: unsaved.draft, dirty: true }, unsaved.fileName);
+      return 'recovered';
+    }
+    const saved = track && lyricsLibrary.get(track.key);
+    if (saved?.draft) editor.openWith({ draft: saved.draft }, saved.fileName ?? null);
+    else if (lyrics && lyrics.lines.length) editor.openWith({ doc: lyrics }, lyricsFileName);
     else editor.openWith({ lines: [] });
+    return 'opened';
   },
 
-  close() {
-    useEditor.setState({ open: false, draft: null, past: [], future: [], dirty: false });
+  /** Close. Unsaved work stays recoverable unless it is explicitly discarded. */
+  close({ discard = false } = {}) {
+    const { track } = useEditor.getState();
+    if (discard && track) recovery.clear(track.key);
+    else recovery.flush();
+    useEditor.setState({
+      open: false,
+      track: null,
+      draft: null,
+      past: [],
+      future: [],
+      dirty: false,
+    });
+    holdSong(false);
     preview(null);
   },
 
   /** Enter: time the next line (or word). */
   tap(t = now()) {
     const { draft, cursor, mode } = useEditor.getState();
-    if (!draft) return;
+    if (!draft || !isOnSong()) return;
     const line = draft.lines[cursor.line];
     if (!line) return;
     // Taps are stored without the offset (the offset is applied on top, on playback/export).
@@ -143,7 +201,7 @@ export const editor = {
   /** Shift+Enter: the line being sung has ended (a silence follows). */
   endTap(t = now()) {
     const { draft } = useEditor.getState();
-    if (!draft) return;
+    if (!draft || !isOnSong()) return;
     const i = lineAt(draft, t);
     if (i >= 0) commit(endLine(draft, i, t - draft.offsetMs), { selected: i });
   },
@@ -180,7 +238,7 @@ export const editor = {
     const line = draft?.lines[i];
     if (!draft || !line) return;
     useEditor.setState({ selected: i, cursor: { line: i, word: 0 } });
-    if (line.startMs !== null) {
+    if (line.startMs !== null && isOnSong()) {
       const src = runtime.source;
       if ('seek' in src && typeof src.seek === 'function') {
         src.seek(Math.max(0, line.startMs + draft.offsetMs - 2000));
@@ -213,12 +271,13 @@ export const editor = {
     const prev = s.past.at(-1);
     if (!prev || !s.draft) return;
     useEditor.setState({
-      draft: prev,
+      ...prev,
       past: s.past.slice(0, -1),
-      future: [s.draft, ...s.future],
+      future: [step(s), ...s.future],
       dirty: true,
     });
-    preview(prev);
+    recovery.keep({ draft: prev.draft, fileName: s.fileName });
+    preview(prev.draft);
   },
 
   redo() {
@@ -226,31 +285,38 @@ export const editor = {
     const next = s.future[0];
     if (!next || !s.draft) return;
     useEditor.setState({
-      draft: next,
-      past: [...s.past, s.draft],
+      ...next,
+      past: [...s.past, step(s)],
       future: s.future.slice(1),
       dirty: true,
     });
-    preview(next);
+    recovery.keep({ draft: next.draft, fileName: s.fileName });
+    preview(next.draft);
   },
 
-  /** Save to the user's library: these lyrics now play for this song. */
+  /**
+   * Save to the user's library: these lyrics now play for this song. Lines not timed yet are kept
+   * with them. Returns false if nothing is timed; rejects if the disk write failed.
+   */
   async save(): Promise<boolean> {
     const { draft, fileName } = useEditor.getState();
     if (!draft || timedCount(draft) === 0) return false;
     const doc = draftToDocument(draft, durationMs());
     await lyricsLibrary.save(
       { ...doc, source: { provider: 'imported', ...(fileName ? { attribution: fileName } : {}) } },
-      fileName ?? undefined,
+      { draft, ...(fileName ? { fileName } : {}) },
     );
-    useEditor.setState({ dirty: false });
+    // Anything tapped while the file was being written is still unsaved.
+    if (useEditor.getState().draft === draft) {
+      useEditor.setState({ dirty: false });
+      recovery.clear(draft.trackKey);
+    }
     return true;
   },
 
   /** The draft as LRC text (enhanced LRC when every word is timed). */
   lrc(): string | null {
-    const { draft } = useEditor.getState();
-    const track = usePlayback.getState().track;
+    const { draft, track } = useEditor.getState();
     if (!draft || timedCount(draft) === 0) return null;
     return toLrc(draftToDocument(draft, durationMs()), {
       title: track?.title,

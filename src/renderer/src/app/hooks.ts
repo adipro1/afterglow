@@ -3,8 +3,9 @@ import type { WindowState } from '@shared/ipc';
 import { runtime } from '@/state/playback';
 import { isControllable } from '@/playback/types';
 import { useDirector } from '@/director/store';
-import { editor } from '@/lyrics/editor-store';
+import { openTimingEditor } from './timing';
 import { useScene } from '@/state/scene';
+import { skipTrack } from './transport';
 import { useUi } from './ui';
 
 const initialWindowState: WindowState = {
@@ -59,6 +60,9 @@ export function useShortcuts(isFullScreen: boolean): void {
       if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      // A focused button is pressed with Space or Enter, as everywhere else in Windows.
+      if ((e.key === ' ' || e.key === 'Enter') && target?.closest('button, [role="button"]'))
+        return;
       const src = runtime.source;
       switch (e.key) {
         case 'F11':
@@ -68,7 +72,8 @@ export function useShortcuts(isFullScreen: boolean): void {
           windowCommand('toggle-fullscreen');
           return;
         case 'Escape':
-          if (isFullScreen) windowCommand('toggle-fullscreen');
+          if (useUi.getState().lyricsPanel) useUi.getState().toggleLyricsPanel(false);
+          else if (isFullScreen) windowCommand('toggle-fullscreen');
           return;
         case 'v':
         case 'V':
@@ -95,8 +100,7 @@ export function useShortcuts(isFullScreen: boolean): void {
           return;
         case 't':
         case 'T':
-          useUi.getState().toggleLyricsPanel(false);
-          editor.openForCurrent();
+          openTimingEditor();
           return;
       }
       if (!isControllable(src)) return;
@@ -114,11 +118,11 @@ export function useShortcuts(isFullScreen: boolean): void {
           break;
         case 'n':
         case 'N':
-          src.next?.();
+          skipTrack(1);
           break;
         case 'p':
         case 'P':
-          src.previous?.();
+          skipTrack(-1);
           break;
       }
     };

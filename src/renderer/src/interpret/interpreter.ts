@@ -9,6 +9,7 @@ import type {
   WeightedTheme,
 } from '@shared/interpretation';
 import { conceptByWord, negators, phrases, stopwords, type ThemeWeights } from './lexicon';
+import { tokenize } from '@/lyrics/words';
 import { analyseStructure, normWords } from './structure';
 
 /**
@@ -224,8 +225,8 @@ export const localInterpreter: Interpreter = {
       const score = new Map<string, number>();
       const original = new Map<string, string>();
       rs.forEach((r, k) => {
-        const shown = lines[from + k]!.text.split(/\s+/).map((w) =>
-          w.replace(/[^\p{L}\p{N}'’]/gu, ''),
+        const shown = tokenize(lines[from + k]!.text).map((w) =>
+          w.replace(/[^\p{L}\p{N}\p{M}'’]/gu, ''),
         );
         r.tokens.forEach((t, i) => {
           if (stopwords.has(t) || t.length < 3) return;
