@@ -74,9 +74,8 @@ test.describe('Song changes', () => {
       await selectScene(page, 'messages', variation);
       await page.evaluate(() => window.__afterglowTest!.selectTrack(1));
       await freezeAt(page, 400, 1400);
-      const expected = variation === 'thread' ? 'Afterglow Demo Session' : 'Long Way Round';
       await expect(page.locator(`.scene-layer[data-phase="live"] ${selector}`)).toHaveText(
-        expected,
+        'Long Way Round',
       );
       await expect(page.locator(`.scene-layer[data-phase="live"] ${selector}`)).toBeVisible();
       await page.screenshot({ path: join(shots, `msg-${variation}-new-song.png`) });

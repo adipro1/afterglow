@@ -6,7 +6,11 @@
  * Everything here is a pure function of time, so seeking, pausing and screenshots are exact.
  */
 import { clamp, smoothstep } from '@/animation/easing';
-import { spring, type SpringConfig } from '@/animation/spring';
+import { spring as travel, type SpringConfig } from '@/animation/spring';
+import { isReducedMotion } from './reduced';
+
+const spring = (ms: number, cfg: SpringConfig) =>
+  isReducedMotion() ? (ms >= 0 ? 1 : 0) : travel(ms, cfg);
 
 /** 0 before `at`, then follows the spring to 1. */
 export function enter(t: number, at: number, cfg: SpringConfig): number {

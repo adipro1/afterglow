@@ -5,6 +5,8 @@ import { isControllable } from '@/playback/types';
 import { useDirector } from '@/director/store';
 import { openTimingEditor } from './timing';
 import { useScene } from '@/state/scene';
+import { registry } from '@/visualizations/registry';
+import { toast } from './toast-store';
 import { skipTrack } from './transport';
 import { useUi } from './ui';
 
@@ -53,6 +55,16 @@ export function useIdle(ms: number, enabled: boolean): boolean {
   return enabled && idle;
 }
 
+export function useWindowWidth(): number {
+  const [w, setW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const on = () => setW(window.innerWidth);
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  return w;
+}
+
 /** Global keyboard shortcuts. */
 export function useShortcuts(isFullScreen: boolean): void {
   useEffect(() => {
@@ -72,7 +84,8 @@ export function useShortcuts(isFullScreen: boolean): void {
           windowCommand('toggle-fullscreen');
           return;
         case 'Escape':
-          if (useUi.getState().lyricsPanel) useUi.getState().toggleLyricsPanel(false);
+          if (useUi.getState().shortcuts) useUi.setState({ shortcuts: false });
+          else if (useUi.getState().lyricsPanel) useUi.getState().toggleLyricsPanel(false);
           else if (isFullScreen) windowCommand('toggle-fullscreen');
           return;
         case 'v':
@@ -92,7 +105,11 @@ export function useShortcuts(isFullScreen: boolean): void {
           return;
         case 'x':
         case 'X':
-          useDirector.getState().skip(useScene.getState().sceneId);
+          if (useDirector.getState().skip(useScene.getState().sceneId, registry.length))
+            toast('Every scene was skipped here, so they are all back.');
+          return;
+        case '?':
+          useUi.setState((s) => ({ shortcuts: !s.shortcuts }));
           return;
         case 'l':
         case 'L':

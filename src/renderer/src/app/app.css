@@ -73,6 +73,10 @@
   --safe-top: calc(var(--titlebar-h) + 12px);
   --safe-bottom: 128px;
   --safe-x: 4vw;
+  /* Steps aside for a side panel: one compositor move, nothing re-wraps. */
+  transform: scale(var(--stage-scale, 1));
+  transform-origin: 0 46%;
+  transition: transform var(--dur-slow) var(--ease-out-expo);
 }
 .app.is-fullscreen .stage {
   --safe-top: 5vh;
@@ -181,9 +185,9 @@
 }
 .dock__time {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-lo);
-  min-width: 28px;
+  min-width: 30px;
 }
 .dock__time--total {
   text-align: right;
@@ -250,6 +254,15 @@
   z-index: 10;
   transition: opacity var(--dur-slow) var(--ease-out-quart);
 }
+/* A soft shadow behind the text keeps it readable over whatever the scene puts there. */
+.status::before {
+  content: '';
+  position: absolute;
+  inset: -22px -40px -40px -46px;
+  z-index: -1;
+  background: radial-gradient(closest-side, rgb(5 4 8 / 0.86) 45%, transparent);
+  pointer-events: none;
+}
 .status__list {
   display: flex;
   gap: 22px;
@@ -257,7 +270,6 @@
 }
 .status__list dt {
   color: var(--text-lo);
-  font-size: 9.5px;
   margin-bottom: 5px;
 }
 .status__list dd {

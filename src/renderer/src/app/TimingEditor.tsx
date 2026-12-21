@@ -105,8 +105,7 @@ export function TimingEditor() {
     const onKey = (e: KeyboardEvent) => {
       const at = runtime.position(e.timeStamp);
       const ctrl = e.ctrlKey || e.metaKey;
-      // A button reached with Tab is pressed with Enter or Space like any other. (After a mouse
-      // click the focus is only a leftover, and Enter keeps tapping.)
+      // A button reached with Tab is pressed with Enter or Space like any other.
       const focused = document.activeElement;
       if (
         (e.key === 'Enter' || e.key === ' ') &&
@@ -142,8 +141,17 @@ export function TimingEditor() {
         e.stopImmediatePropagation();
       }
     };
+    // After a mouse click a button must not keep the keyboard: the next Enter is a tap.
+    const onClick = (e: MouseEvent) => {
+      const focused = document.activeElement;
+      if (e.detail > 0 && focused instanceof HTMLButtonElement) focused.blur();
+    };
     window.addEventListener('keydown', onKey, { capture: true });
-    return () => window.removeEventListener('keydown', onKey, { capture: true });
+    window.addEventListener('click', onClick);
+    return () => {
+      window.removeEventListener('keydown', onKey, { capture: true });
+      window.removeEventListener('click', onClick);
+    };
   });
 
   if (!open || !draft) return null;

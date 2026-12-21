@@ -2,38 +2,45 @@ import { useMemo, useRef } from 'react';
 import {
   Rig,
   ambient,
-  applyTyping,
   clamp,
   enter,
-  flowStack,
   hash01,
   makeField,
   mix,
   motePose,
   ramp,
-  setData,
+  sectionLift,
+  setOpacity,
   setSteppedBlur,
   setStyle,
   setTransform,
   smoothstep,
   springs,
   transform,
+  useClientHeight,
+  useMeasure,
   useTicker,
 } from '@/engine';
 import type { SceneProps } from '../types';
 import { Bubble, TypingBubble, applyReaction, applySungWords, applyTypingDots } from './Bubble';
-import { composeAt, type ConversationPlan, type PlannedMessage } from './plan';
+import type { ConversationPlan, PlannedMessage } from './plan';
 import type { ConversationStructure } from './useConversation';
 
-const KEEP = 7;
-/** Per step back into the dark: rise (cqh), recede (px), blur (px), fade. */
-const STEP = { y: 15, z: 260, blur: 1.5, fade: 0.2 };
+const KEEP = 6;
+/** Per step back into the dark: distance (px), blur (px), fade. */
+const STEP = { z: 210, blur: 1.4, fade: 0.27 };
+/** Older lines start making room this long before the next one arrives. */
+const CLEAR_MS = 260;
 const BOKEH = 14;
 
+/** When a line starts to exist in the scene: a sent one is there from its first typed word. */
+const claimAt = (m: PlannedMessage) => m.composeFrom ?? m.appearAt;
+
 /**
- * Drift — no interface at all. Each line hangs in space as a large bubble; as new ones arrive
- * the older ones rise and recede into the dark, losing focus like a lens pulling past them.
- * The song's title opens the scene and is the first thing to recede.
+ * Drift — no interface at all. Each line hangs in space, large; as the next one comes the older
+ * ones first make room, then recede into the dark, losing focus like a lens pulling past them.
+ * Received lines arrive from in front of the glass. Sent lines are written in the air word by
+ * word, and the bubble closes around them as they are sent.
  */
 export function Drift({
   track,
@@ -41,22 +48,22 @@ export function Drift({
   plan,
   structure,
   seed,
+  interpretation,
 }: SceneProps & { plan: ConversationPlan; structure: ConversationStructure }) {
   const from = Math.max(0, structure.landed - KEEP + 1);
+  // The next line is mounted (invisible) ahead of time, so its real size is known when the
+  // others make room for it.
   const shown = useMemo(
-    () => plan.messages.slice(from, structure.landed + 1),
+    () => plan.messages.slice(from, structure.landed + 2),
     [plan, from, structure.landed],
   );
-  const typing = plan.messages.find((m) => m.id === structure.typingId) ?? null;
 
-  const spaceRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
   const glowInRef = useRef<HTMLDivElement>(null);
   const glowOutRef = useRef<HTMLDivElement>(null);
-  const composeRef = useRef<HTMLDivElement>(null);
-  const composeTextRef = useRef<HTMLSpanElement>(null);
-  const titleRef = useRef<HTMLDivElement>(null);
   const bokehRef = useRef<HTMLDivElement>(null);
-  const lastTyped = useRef('');
+  const { sizes, els } = useMeasure(fieldRef, 'drift', [shown, track]);
+  const fieldH = useClientHeight(fieldRef);
 
   const bokeh = useMemo(
     () =>
@@ -72,74 +79,82 @@ export function Drift({
 
   useTicker(() => {
     const t = getTime();
-    const space = spaceRef.current;
-    if (!space) return;
+    const cqh = fieldH.current / 100;
+    const height = (key: string) => sizes.current.get(key)?.h ?? 0;
+    const typingH = height('typing');
+    const gap = 3.6 * cqh;
+    /** Bottom edge of the front line, below the middle of the scene. */
+    const front = 21 * cqh;
+
+    // ── Front to back: how far up and how deep each line sits.
+    let above = 0;
+    let depth = 0;
+    for (let j = shown.length - 1; j >= 0; j--) {
+      const m = shown[j]!;
+      const el = els.current.get(m.id);
+      const h = height(m.id);
+      const claim = claimAt(m);
+      const room = enter(t, claim - CLEAR_MS, springs.glide);
+      // The typing dots need a little room of their own, before the line itself does.
+      const dots = m.typingFrom === null ? 0 : enter(t, m.typingFrom, springs.glide) * (1 - room);
+
+      if (el) {
+        const out = m.side === 'out';
+        const side = out ? 1 : -1;
+        const x = side * (5 + hash01(m.index, seed) * 6);
+        const s = enter(t, m.appearAt, springs.land);
+        const y = front - above - h + (1 - s) * (out ? 7 : 2) * cqh;
+        const z = -depth * STEP.z + (1 - s) * (out ? 60 : 340);
+        const rotY = side * -5 * (1 - Math.min(depth, 3) / 4);
+        setTransform(
+          el,
+          `translate3d(calc(${x.toFixed(2)}cqw - 50%), ${y.toFixed(1)}px, ${z.toFixed(1)}px) rotateY(${rotY.toFixed(2)}deg)`,
+        );
+        setOpacity(el, ramp(t, claim, 180) * clamp(1.06 - depth * STEP.fade));
+        // Blur in half-pixel steps, and none near the front, so the GPU only re-blurs when a
+        // line actually moves back a step.
+        setSteppedBlur(el, Math.max(0, depth - 0.3) * STEP.blur);
+        if (out) setStyle(skinOf(el), 'opacity', ramp(t, m.appearAt - 40, 200).toFixed(3));
+        applySungWords(el, m, t);
+        applyReaction(el, m, t);
+      }
+      // Things further back shrink towards the middle, so they need wider spacing to stay apart.
+      above += (h + gap * (1 + 0.55 * depth)) * room + (typingH + gap) * dots;
+      depth += room;
+    }
+
+    // ── The title is the first thing in the room: it waits in the middle, then recedes.
+    const title = els.current.get('title');
+    if (title) {
+      const h = height('title');
+      const back = from === 0 ? depth : 9;
+      const y = mix(-h / 2 - 4 * cqh, front - above - h - 2.5 * cqh, clamp(back));
+      setTransform(title, transform({ x: '-50%', y, z: -back * STEP.z }, 1));
+      setOpacity(title, smoothstep(0, 1400, t) * clamp(1 - back * 0.36));
+      setSteppedBlur(title, back < 0.3 ? 0 : back * STEP.blur);
+    }
+
+    const dotsEl = els.current.get('typing');
+    if (dotsEl) {
+      const m = plan.messages.find((x) => x.id === structure.typingId);
+      const at = m?.typingFrom ?? 0;
+      const x = m ? -(5 + hash01(m.index, seed) * 6) : 0;
+      // Its left edge is where the line's left edge will be.
+      const w = m ? (sizes.current.get(m.id)?.w ?? 0) : 0;
+      setTransform(
+        dotsEl,
+        `translate3d(calc(${x.toFixed(2)}cqw - ${(w / 2).toFixed(1)}px), ${(front - typingH).toFixed(1)}px, 0) scale(${(0.5 + 0.5 * enter(t, at, springs.pop)).toFixed(3)})`,
+      );
+      setOpacity(dotsEl, m ? ramp(t, at, 120) * (1 - ramp(t, m.appearAt - 90, 90)) : 0);
+      applyTypingDots(dotsEl, t);
+    }
+
+    // ── The whole space leans in as the song lifts.
+    setTransform(fieldRef.current, transform({ z: 110 * sectionLift(interpretation, t) }));
+
+    // ── The light in the room leans toward whoever spoke last (cross-fading two fixed lights).
     const msgs = plan.messages;
     const last = structure.landed;
-
-    // How deep each message sits = the sum of the arrivals newer than it (continuous, so the
-    // recession animates). The next message — not landed yet — already starts pushing, and the
-    // title card sits behind the oldest message.
-    const next = msgs[last + 1];
-    const column: (PlannedMessage | null)[] = [next ?? null, ...[...shown].reverse(), null];
-    const depths = flowStack(column, {
-      size: () => 0,
-      presence: (m) => (m ? enter(t, m.appearAt, springs.glide) : 0),
-    });
-    const depthOf = (i: number) => depths[i]!.depth;
-
-    shown.forEach((m, j) => {
-      const el = space.querySelector<HTMLElement>(`[data-drift="${m.id}"]`);
-      if (!el) return;
-      const depth = depthOf(shown.length - j);
-      const s = enter(t, m.appearAt, springs.land);
-      const side = m.side === 'in' ? -1 : 1;
-      // Each message gets its own seeded lateral position so the field never looks gridded.
-      const x = side * (9 + hash01(m.index, seed) * 9) + (hash01(m.index, seed + 1) - 0.5) * 4;
-      // Sent lines rise out of the glowing compose text at the bottom; received ones
-      // arrive from just in front of the glass.
-      const fromY = m.side === 'out' ? 30 : 5;
-      const y = 8 - depth * STEP.y + (1 - s) * fromY;
-      const z = -depth * STEP.z + (1 - s) * (m.side === 'out' ? 40 : 150);
-      const rotY = side * -6 * (1 - Math.min(depth, 3) / 4);
-      const scale = mix(m.side === 'out' ? 0.7 : 0.9, 1, s);
-      setTransform(
-        el,
-        `translate3d(calc(${x.toFixed(2)}cqw - 50%), ${y.toFixed(2)}cqh, ${z.toFixed(1)}px) rotateY(${rotY.toFixed(2)}deg) scale(${scale.toFixed(4)})`,
-      );
-      setStyle(el, 'opacity', (ramp(t, m.appearAt, 160) * clamp(1 - depth * STEP.fade)).toFixed(3));
-      // Blur in half-pixel steps, and none at all near the front, so the GPU only re-blurs
-      // when a message actually moves back a step.
-      setSteppedBlur(el, Math.max(0, depth - 0.25) * STEP.blur);
-      applySungWords(el, m, t);
-      applyReaction(el, m, t);
-    });
-
-    // The title card is the conversation's first "message": it recedes as lines arrive.
-    const title = titleRef.current;
-    if (title) {
-      const d = from === 0 ? depthOf(column.length - 1) : 99;
-      setTransform(
-        title,
-        transform({ x: '-50%', y: `${(-6 - d * STEP.y * 0.8).toFixed(2)}cqh`, z: -d * STEP.z }, 1),
-      );
-      setStyle(title, 'opacity', (smoothstep(0, 1400, t) * clamp(1 - d * 0.35)).toFixed(3));
-      setSteppedBlur(title, d < 0.2 ? 0 : d * STEP.blur);
-    }
-
-    const tyEl = space.querySelector<HTMLElement>('[data-drift="typing"]');
-    if (tyEl && typing) {
-      const typedFrom = typing.typingFrom ?? 0;
-      const x = -(9 + hash01(typing.index, seed) * 9);
-      setTransform(
-        tyEl,
-        `translate3d(calc(${x.toFixed(2)}cqw - 50%), 12cqh, 0) scale(${(0.5 + 0.5 * enter(t, typedFrom, springs.pop)).toFixed(3)})`,
-      );
-      setStyle(tyEl, 'opacity', ramp(t, typedFrom, 120).toFixed(3));
-      applyTypingDots(tyEl, t);
-    }
-
-    // The light in the room leans toward whoever spoke last (cross-fading two fixed lights).
     const lastMsg = msgs[last];
     const prevSide = msgs[last - 1]?.side ?? null;
     const k = lastMsg ? enter(t, lastMsg.appearAt, springs.settle) : 0;
@@ -148,7 +163,7 @@ export function Drift({
     setStyle(glowInRef.current, 'opacity', (0.25 + 0.75 * weight('in')).toFixed(3));
     setStyle(glowOutRef.current, 'opacity', (0.25 + 0.75 * weight('out')).toFixed(3));
 
-    // Out-of-focus motes drifting slowly upward through the depth of the room.
+    // ── Out-of-focus motes drifting slowly upward through the depth of the room.
     const now = ambient.now();
     const kids = bokehRef.current?.children;
     if (kids) {
@@ -160,17 +175,6 @@ export function Drift({
         setStyle(node, 'opacity', ((0.18 + 0.3 * (1 - b.depth)) * pose.k).toFixed(3));
       }
     }
-
-    // Outgoing lines appear as glowing typed text at the bottom of the frame.
-    const c = composeAt(plan, t);
-    applyTyping(
-      composeTextRef.current,
-      null,
-      { text: c?.typed ?? null, arriving: false },
-      t,
-      lastTyped,
-    );
-    setData(composeRef.current, 'open', c ? '1' : '0');
   });
 
   return (
@@ -188,30 +192,30 @@ export function Drift({
       </div>
       <Rig
         className="msg-drift__space"
-        drift={{ rotX: 4, rotY: 0, ampY: 3.2, ampX: 1.4, ampLift: 10, phase: 1.7 }}
+        drift={{ rotX: 3, rotY: 0, ampY: 2.6, ampX: 1.2, ampLift: 8, phase: 1.7 }}
       >
-        <div ref={spaceRef} className="msg-drift__field">
-          <div className="drift-title" ref={titleRef}>
+        <div ref={fieldRef} className="msg-drift__field">
+          <div className="drift-title" data-drift="title">
             <div className="drift-title__name">{track?.title ?? ''}</div>
             <div className="drift-title__artist caps">{track?.artists.join(', ') ?? ''}</div>
           </div>
           {shown.map((m) => (
-            <div key={m.id} className={`drift-item side-${m.side}`} data-drift={m.id}>
-              {m.separator && m.index > 0 && <div className="drift-sep caps">{m.separator}</div>}
-              <Bubble m={m} tail />
+            <div
+              key={m.id}
+              className={`drift-item side-${m.side}`}
+              data-drift={m.id}
+              style={{ visibility: 'hidden' }}
+            >
+              <Bubble m={m} />
             </div>
           ))}
-          {typing && (
-            <div className="drift-item side-in" data-drift="typing">
-              <TypingBubble />
-            </div>
-          )}
+          <div className="drift-item side-in" data-drift="typing" style={{ visibility: 'hidden' }}>
+            <TypingBubble />
+          </div>
         </div>
       </Rig>
-      <div className="drift-compose" ref={composeRef} data-open="0">
-        <span className="drift-compose__text" ref={composeTextRef} />
-        <span className="drift-compose__caret" />
-      </div>
     </div>
   );
 }
+
+const skinOf = (el: HTMLElement) => el.querySelector<HTMLElement>('.bubble__skin');

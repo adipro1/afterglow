@@ -10,6 +10,7 @@
  */
 import { bump, mix } from '@/animation/easing';
 import { spring, springs, type SpringConfig } from '@/animation/spring';
+import { isReducedMotion } from './reduced';
 
 const TAU = Math.PI * 2;
 
@@ -82,7 +83,7 @@ export interface ShakeSpec {
 /** A short, fast, decaying vibration starting at age 0. */
 export function shake(age: number, s: ShakeSpec): { x: number; rot: number } {
   const { decayMs = 150, periodMs = 44, rotPeriodMs = 61, durationMs = 520 } = s;
-  if (age < 0 || age > durationMs) return { x: 0, rot: 0 };
+  if (age < 0 || age > durationMs || isReducedMotion()) return { x: 0, rot: 0 };
   const env = Math.exp(-age / decayMs) * smooth01(age / 30);
   return {
     x: s.amp * env * Math.sin((age / periodMs) * TAU),
@@ -92,7 +93,7 @@ export function shake(age: number, s: ShakeSpec): { x: number; rot: number } {
 
 /** A push that peaks at `peakMs` and settles back: returns 0..1 (scale it by the distance). */
 export function nudge(age: number, peakMs: number): number {
-  return bump(age, peakMs);
+  return isReducedMotion() ? 0 : bump(age, peakMs);
 }
 
 /** Spring-driven move from pose `a` to pose `b`, starting at `at`. */
@@ -103,7 +104,7 @@ export function move(
   b: Pose,
   cfg: SpringConfig = springs.camera,
 ): Pose {
-  const k = spring(t - at, cfg);
+  const k = isReducedMotion() ? (t >= at ? 1 : 0) : spring(t - at, cfg);
   return {
     x: mix(a.x, b.x, k),
     y: mix(a.y, b.y, k),

@@ -36,7 +36,11 @@ for (const [scene, variation] of [
     expect(stats.avgScriptMs).toBeLessThan(4);
     // Frame rate depends on the GPU: judged on real hardware (the Iris Xe), not on CI machines,
     // which render without a GPU and cannot reach 60 fps for any app.
-    if (!process.env.CI) expect(stats.fps).toBeGreaterThan(50);
+    if (!process.env.CI) {
+      expect(stats.fps).toBeGreaterThan(58);
+      // Smooth, not just fast on average: 95 % of frames arrive on time (60 Hz = 16.7 ms).
+      expect(stats.p95FrameMs).toBeLessThan(20);
+    }
   });
 }
 

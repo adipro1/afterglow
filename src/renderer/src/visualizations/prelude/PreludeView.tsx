@@ -1,102 +1,154 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import type { InterpretationPlan } from '@shared/interpretation';
 import type { LyricLine, LyricsDocument, TrackRef } from '@shared/lyrics';
 import { locate } from '@/lyrics/cursor';
-import { Words, applyWordStates, setData, setText, setTransform, useTicker } from '@/engine';
+import { distributeWords } from '@/lyrics/words';
+import {
+  Words,
+  clamp,
+  enter,
+  lastBefore,
+  mix,
+  nudge,
+  pulse,
+  setData,
+  setOpacity,
+  setStyle,
+  setText,
+  setTransform,
+  springs,
+  transform,
+  useMeasure,
+  useTicker,
+} from '@/engine';
 import { formatTime } from '@/app/format';
 import type { SceneProps } from '../types';
 
 /**
  * Prelude — a restrained, typographic baseline: lyrics in a single floating window.
  *
- * Lines move between slots (-2 … +2 around the current line). Elements are keyed by line id,
- * so a line physically travels from "next" to "current" to "previous" with CSS transitions.
- * Per-frame work (word states, timecode) touches the DOM directly — no React re-render.
+ * The line being sung fills the window; the one before and the one after wait small and dim above
+ * and below it. Every line's pose is computed from song time each frame (a blend between "line n
+ * is current" and "line n+1 is current"), so nothing can flash, and seeking lands exactly.
  */
 
 interface Entry {
   key: string;
   index: number; // -1 = title card
-  kind: 'title' | 'line';
+  text: string;
   line?: LyricLine;
-  track?: TrackRef;
 }
 
-const SLOT_SCALE = { far: 0.36, near: 0.44 };
-const GAP_EM = 0.55;
+interface Slot {
+  y: number;
+  scale: number;
+  opacity: number;
+}
+
+const NEAR = 0.42;
+const FAR = 0.34;
+/** Lines start moving up this long before the first word, so it is sung in place. */
+const LEAD_MS = 160;
 /** A gap counts as an instrumental break once this long after a line ends… */
 const BREAK_AFTER_MS = 1600;
 /** …and stops counting this long before the next line, so the line "wakes" early. */
 const BREAK_LEAD_MS = 900;
 
+/** Letters as wide as two (Chinese, Japanese, Korean). */
+const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+
+/** Type size (% of the window's width) that lets a line fill it: short lines are set large. */
+function fitSize(text: string): number {
+  const n = text.length + (text.match(WIDE)?.length ?? 0) * 0.9;
+  const oneLine = 80 / (0.53 * Math.max(4, n));
+  const twoLines = (80 * 1.75) / (0.53 * Math.max(4, n));
+  return clamp(Math.max(oneLine, Math.min(twoLines, 5.6)), 3.2, 9.4);
+}
+
+const bare = (w: string) => w.replace(/[^\p{L}\p{N}\p{M}'’]/gu, '');
+
+/** The words the analysis found most telling, per line: they keep their colour once sung. */
+function focusIn(plan: InterpretationPlan | null, line: number): ReadonlySet<string> {
+  const s = plan?.sections.find((x) => line >= x.lines[0] && line < x.lines[1]);
+  return new Set(s?.focusWords ?? []);
+}
+
 export function PreludeView({
   lyrics,
   track,
-  discontinuity,
+  interpretation,
   getTime,
-}: Pick<SceneProps, 'lyrics' | 'track' | 'discontinuity' | 'getTime'>) {
-  const [anchor, setAnchor] = useState(-1);
-  const anchorRef = useRef(-1);
-  const rootRef = useRef<HTMLDivElement>(null);
+}: Pick<SceneProps, 'lyrics' | 'track' | 'interpretation' | 'getTime'>) {
+  const starts = useMemo(() => (lyrics?.lines ?? []).map((l) => l.startMs - LEAD_MS), [lyrics]);
+  const [anchor, setAnchor] = useState(() => lastBefore(starts, getTime()));
+  const anchorRef = useRef(anchor);
+  const linesRef = useRef<HTMLDivElement>(null);
   const timeRef = useRef<HTMLSpanElement>(null);
+  const breathRef = useRef<HTMLDivElement>(null);
 
   const entries = useMemo(() => visibleEntries(lyrics, track, anchor), [lyrics, track, anchor]);
+  const { sizes, els } = useMeasure(linesRef, 'line', [entries]);
 
   useTicker(() => {
-    const root = rootRef.current;
-    if (!root) return;
     const t = getTime();
-
     setText(timeRef.current, formatTime(t));
-    if (!lyrics) return;
 
-    const pos = locate(lyrics, t);
-    if (pos.lastStartedIndex !== anchorRef.current) {
-      anchorRef.current = pos.lastStartedIndex;
-      setAnchor(pos.lastStartedIndex);
-      return; // apply word states after React has rendered the new slots
+    const at = lastBefore(starts, t);
+    if (at !== anchorRef.current) {
+      anchorRef.current = at;
+      setAnchor(at); // mounts lines that are still invisible, two away from the current one
     }
 
-    const current = root.querySelector<HTMLElement>('[data-slot="0"]');
-    if (!current) return;
-    // Dim only in real instrumental breaks — not in the half-second breaths between lines.
-    const prevLine = lyrics.lines[pos.lastStartedIndex];
-    const inBreak =
-      pos.lineIndex < 0 &&
-      !!prevLine &&
-      t - prevLine.endMs > BREAK_AFTER_MS &&
-      pos.msToNextLine > BREAK_LEAD_MS;
-    const active = !inBreak || current.classList.contains('pl--title');
-    setData(current, 'active', String(active));
+    const lines = lyrics?.lines ?? [];
+    const k = at < 0 ? 1 : enter(t, starts[at]!, springs.glide);
+    const height = (i: number) => sizes.current.get(i < 0 ? 'title' : (lines[i]?.id ?? ''))?.h ?? 0;
+    const unit = (linesRef.current?.clientWidth ?? 800) * 0.034;
+    const before = layout(at - 1, height, unit);
+    const now = layout(at, height, unit);
 
-    // Once the line has finished (gap or break), every word reads as sung.
-    applyWordStates(current, '.w', 'state', (i) =>
-      pos.lineIndex < 0 || i < pos.wordIndex ? 'past' : i === pos.wordIndex ? 'now' : 'next',
-    );
+    // Dim only in real instrumental breaks — not in the half-second breaths between lines.
+    const pos = locate({ lines }, t);
+    const ended = lines[pos.lastStartedIndex];
+    const next = lines[pos.lastStartedIndex + 1];
+    const breakLen = ended && next ? next.startMs - ended.endMs : 0;
+    const inBreak =
+      ended && breakLen > BREAK_AFTER_MS + BREAK_LEAD_MS + 600
+        ? pulse(
+            t,
+            ended.endMs + BREAK_AFTER_MS,
+            700,
+            breakLen - BREAK_AFTER_MS - BREAK_LEAD_MS - 700,
+            700,
+          )
+        : 0;
+
+    for (const e of entries) {
+      const el = els.current.get(e.index < 0 ? 'title' : e.line!.id);
+      if (!el) continue;
+      const a = before(e.index);
+      const b = now(e.index);
+      const dim = e.index === at && at >= 0 ? 1 - 0.6 * inBreak : 1;
+      setTransform(el, transform({ y: mix(a.y, b.y, k), scale: mix(a.scale, b.scale, k) }));
+      setOpacity(el, mix(a.opacity, b.opacity, clamp(k)) * dim);
+      setData(el, 'current', e.index === at ? '1' : '0');
+      // The small heading is only readable at full size, so it belongs to the current line alone.
+      const heading = el.querySelector<HTMLElement>('.pl__eyebrow');
+      if (heading)
+        setOpacity(heading, e.index === at ? clamp(k) : e.index === at - 1 ? 1 - clamp(k) : 0);
+      if (e.line) lightWords(el, e.line, e.index - at, t, k);
+    }
+
+    // A long break: a thread of light grows towards the next line, so the wait has a shape.
+    const breath = breathRef.current;
+    if (breath) {
+      const p = ended && next ? clamp((t - ended.endMs) / Math.max(1, breakLen)) : 0;
+      setOpacity(breath, breakLen >= 4000 ? inBreak : 0);
+      setTransform(breath, `scaleX(${p.toFixed(4)})`);
+    }
   });
 
-  // Seeks and track changes jump instead of animating through every intermediate line.
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    root.classList.add('is-jump');
-    const id = requestAnimationFrame(() =>
-      requestAnimationFrame(() => root.classList.remove('is-jump')),
-    );
-    return () => cancelAnimationFrame(id);
-  }, [discontinuity]);
-
-  // Position slots by measuring real line heights (lines wrap at different widths).
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    layoutSlots(root);
-    const ro = new ResizeObserver(() => layoutSlots(root));
-    ro.observe(root);
-    return () => ro.disconnect();
-  }, [entries]);
-
   return (
-    <div className="prelude" ref={rootRef} data-testid="prelude">
+    <div className="prelude" data-testid="prelude">
       <div className="prelude__header">
         <span className="caps">
           {track ? `${track.title} — ${track.artists.join(', ')}` : 'Waiting for playback'}
@@ -106,38 +158,72 @@ export function PreludeView({
           <span className="prelude__time-total"> / {formatTime(track?.durationMs ?? 0)}</span>
         </span>
       </div>
-      <div className="prelude__lines">
+      <div className="prelude__lines" ref={linesRef}>
         {entries.map((e) => (
           <div
             key={e.key}
-            className={`pl pl--${e.kind}`}
-            data-slot={e.index - anchor}
-            data-active="true"
-            data-testid={e.index - anchor === 0 ? 'current-line' : undefined}
+            className={`pl ${e.line ? '' : 'pl--title'}`}
+            data-line={e.line?.id ?? 'title'}
+            data-testid={e.index === anchor ? 'current-line' : undefined}
+            style={{ opacity: 0, fontSize: `${fitSize(e.text).toFixed(2)}cqw` }}
           >
-            {e.kind === 'title' ? (
-              <>
-                <span className="pl__eyebrow caps">Now playing</span>
-                <span className="pl__text">{e.track?.title ?? ''}</span>
-              </>
-            ) : (
-              <>
-                {e.line?.singer === 'feat' && <span className="pl__eyebrow caps">feat.</span>}
-                <span className="pl__text">
-                  <Words
-                    words={e.line!.words ?? [{ text: e.line!.text }]}
-                    wordClass="w"
-                    attr="state"
-                    initial="next"
-                  />
-                </span>
-              </>
-            )}
+            {!e.line && <span className="pl__eyebrow caps">Now playing</span>}
+            {e.line?.singer === 'feat' && <span className="pl__eyebrow caps">feat.</span>}
+            <span className="pl__text" dir="auto">
+              {e.line ? <Line line={e.line} focus={focusIn(interpretation, e.index)} /> : e.text}
+            </span>
           </div>
         ))}
       </div>
+      <div className="prelude__breath" ref={breathRef} style={{ opacity: 0 }} aria-hidden />
     </div>
   );
+}
+
+function Line({ line, focus }: { line: LyricLine; focus: ReadonlySet<string> }) {
+  const words = useMemo(() => wordsOf(line), [line]);
+  return (
+    <Words
+      words={words}
+      wordClass="w"
+      attr="state"
+      initial="next"
+      classOf={(w) => (focus.has(bare(w.text)) ? 'is-focus' : '')}
+    />
+  );
+}
+
+const timed = new WeakMap<LyricLine, NonNullable<LyricLine['words']>>();
+/** A line's word times; line-synced lyrics get theirs spread over the line. */
+function wordsOf(line: LyricLine) {
+  let w = timed.get(line);
+  if (!w) {
+    w = line.words?.length ? line.words : distributeWords(line.text, line.startMs, line.endMs);
+    timed.set(line, w);
+  }
+  return w;
+}
+
+/** Each word of the current line rises into the light as it is sung. */
+function lightWords(el: HTMLElement, line: LyricLine, slot: number, t: number, k: number) {
+  const spans = el.querySelectorAll<HTMLElement>('.w');
+  const words = wordsOf(line);
+  for (let i = 0; i < spans.length; i++) {
+    const w = words[i];
+    const s = slot !== 0 || !w ? 1 : enter(t, w.startMs - 70, springs.glide);
+    const waiting = mix(1, 0.3, clamp(k));
+    setStyle(spans[i], 'opacity', slot === 0 ? mix(waiting, 1, clamp(s)).toFixed(3) : '1');
+    // A small lift as the voice reaches the word; at rest every word is on the baseline.
+    const lift = slot === 0 && w ? nudge(t - w.startMs + 60, 130) : 0;
+    setTransform(spans[i], lift ? `translateY(${(-0.05 * lift).toFixed(4)}em)` : 'none');
+    const singing =
+      slot === 0 && w && t >= w.startMs - 40 && t < Math.max(w.endMs, w.startMs + 200);
+    setData(
+      spans[i],
+      'state',
+      singing ? 'now' : slot < 0 || (slot === 0 && s > 0.5) ? 'past' : 'next',
+    );
+  }
 }
 
 function visibleEntries(
@@ -147,40 +233,25 @@ function visibleEntries(
 ): Entry[] {
   const out: Entry[] = [];
   const lines = lyrics?.lines ?? [];
-  for (let i = anchor - 2; i <= anchor + 2; i++) {
-    if (i === -1 && track) out.push({ key: `title:${track.key}`, index: -1, kind: 'title', track });
+  for (let i = anchor - 3; i <= anchor + 3; i++) {
+    if (i === -1 && track) out.push({ key: `title:${track.key}`, index: -1, text: track.title });
     else if (i >= 0 && i < lines.length)
-      out.push({ key: lines[i]!.id, index: i, kind: 'line', line: lines[i]! });
+      out.push({ key: lines[i]!.id, index: i, text: lines[i]!.text, line: lines[i]! });
   }
   return out;
 }
 
-/** Stack lines around the current one using their measured (unscaled) heights. */
-function layoutSlots(root: HTMLElement) {
-  const els = Array.from(root.querySelectorAll<HTMLElement>('.pl'));
-  const bySlot = new Map<number, HTMLElement>();
-  for (const el of els) bySlot.set(Number(el.dataset['slot']), el);
-  const fontPx = parseFloat(getComputedStyle(root).getPropertyValue('--lyric-size')) || 64;
-  const gap = GAP_EM * fontPx;
-
-  const h = (slot: number) => bySlot.get(slot)?.offsetHeight ?? 0;
-  const place = (slot: number, y: number, scale: number, opacity: number) => {
-    const el = bySlot.get(slot);
-    if (!el) return;
-    // Slots animate with CSS transitions (see prelude.css), so these are targets, not frames.
-    setTransform(el, `translate3d(0, ${y.toFixed(1)}px, 0) scale(${scale})`);
-    el.style.opacity = String(opacity);
+/** Where every line sits while line `at` is the current one, from the lines' real heights. */
+function layout(at: number, h: (i: number) => number, unit: number): (i: number) => Slot {
+  const h0 = h(at);
+  const prevTop = -h0 / 2 - unit - h(at - 1) * NEAR;
+  const nextTop = h0 / 2 + unit;
+  return (i) => {
+    const d = i - at;
+    if (d === 0) return { y: -h0 / 2, scale: 1, opacity: 1 };
+    if (d === -1) return { y: prevTop, scale: NEAR, opacity: 0.4 };
+    if (d === 1) return { y: nextTop, scale: NEAR, opacity: 0.48 };
+    if (d < 0) return { y: prevTop - unit - h(i) * FAR, scale: FAR, opacity: 0 };
+    return { y: nextTop + h(at + 1) * NEAR + unit, scale: FAR, opacity: 0 };
   };
-
-  const h0 = h(0);
-  place(0, -h0 / 2, 1, 1);
-
-  const s1 = SLOT_SCALE.near;
-  const yPrev = -h0 / 2 - gap - h(-1) * s1;
-  place(-1, yPrev, s1, 0.32);
-  place(-2, yPrev - gap * 0.6 - h(-2) * SLOT_SCALE.far, SLOT_SCALE.far, 0);
-
-  const yNext = h0 / 2 + gap;
-  place(1, yNext, s1, 0.2);
-  place(2, yNext + h(1) * s1 + gap * 0.6, SLOT_SCALE.far, 0);
 }

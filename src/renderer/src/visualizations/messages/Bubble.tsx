@@ -13,44 +13,35 @@ import {
 } from '@/engine';
 import type { PlannedMessage, Reaction } from './plan';
 
-const TAIL = 'M0 0 C0 8 3 13 11 15.5 C5 16.5 1.5 15 0 13 Z';
-
 /**
  * One message bubble. Words are individual spans so the line can light up as it's sung.
- * The tail is drawn in SVG (not a CSS border hack) so it stays crisp at any scale.
+ * The corner on the speaker's side is nearly square: that is what says who is talking.
  * Memoised: bubbles never change after they're created, so re-rendering the thread is cheap.
  */
 export const Bubble = memo(function Bubble({
   m,
-  tail = m.lastInGroup,
   className = '',
 }: {
   m: PlannedMessage;
-  tail?: boolean;
   className?: string;
 }) {
   const shape = `${m.firstInGroup ? 'is-first' : ''} ${m.lastInGroup ? 'is-last' : ''}`;
   return (
     <div className={`bubble bubble--${m.side} ${shape} ${className}`} data-msg={m.id}>
-      <span className="bubble__text">
-        <Words words={m.words} wordClass="bw" attr="sung" initial={m.side === 'out' ? '1' : '0'} />
+      {/* The bubble's material is its own layer, so typed words can exist before it does. */}
+      <span className="bubble__skin" aria-hidden />
+      <span className="bubble__text" dir="auto">
+        <Words words={m.words} wordClass="bw" attr="sung" initial="0" />
       </span>
-      {tail && (
-        <svg className="bubble__tail" viewBox="0 0 12 16" aria-hidden>
-          <path d={TAIL} />
-        </svg>
-      )}
       {m.reaction && <Tapback kind={m.reaction.kind} />}
     </div>
   );
 });
 
-/** iMessage-style tapback badge, perched on the bubble's top corner. */
+/** A reaction badge, perched on the bubble's top corner. */
 function Tapback({ kind }: { kind: Reaction }) {
   return (
     <span className="tapback" data-kind={kind} aria-hidden>
-      <span className="tapback__dot tapback__dot--lg" />
-      <span className="tapback__dot tapback__dot--sm" />
       <span className="tapback__face">
         {kind === 'heart' ? (
           <svg viewBox="0 0 24 24">
@@ -98,9 +89,9 @@ export function applyTypingDots(root: Element | null, t: number) {
   }
 }
 
-/** Light up the words of message `m` that have been sung by time t. */
+/** Light up the words of message `m` sung by time t (a sent line's words appear as they are typed). */
 export function applySungWords(el: Element | null, m: PlannedMessage, t: number) {
-  if (!el || m.side === 'out') return;
+  if (!el) return;
   applyWordStates(el, '.bw', 'sung', (i) => (isSung(m.words[i], t) ? '1' : '0'));
 }
 

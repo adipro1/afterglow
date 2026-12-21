@@ -31,6 +31,7 @@ function replan() {
     preferences: d.preferences,
     excluded: d.excluded,
   });
+  // Skips are kept by section number: they only mean something while the sections are the same.
   useDirector.setState({ interpretation, plan, cueIndex: -1, sectionIndex: -1 });
   follow(runtime.position(performance.now()));
 }
@@ -64,6 +65,8 @@ export function startDirector(): void {
       if (Object.keys(useDirector.getState().excluded).length)
         useDirector.setState({ excluded: {} });
     }
+    if (s.lyrics !== prev.lyrics && Object.keys(useDirector.getState().excluded).length)
+      useDirector.setState({ excluded: {} });
     if (s.lyrics !== prev.lyrics || s.track !== prev.track) replan();
   });
   useDirector.subscribe((s, prev) => {

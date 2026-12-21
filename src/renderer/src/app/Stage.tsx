@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LyricsDocument, TrackRef } from '@shared/lyrics';
+import type { InterpretationPlan } from '@shared/interpretation';
+import { seedFor } from '@/design/palette';
 import { useReducedMotion } from '@/design/useReducedMotion';
+import { useDirector } from '@/director/store';
 import {
   layerStyle,
   sceneTransitions,
@@ -12,6 +15,23 @@ import { runtime, usePlayback } from '@/state/playback';
 import { useScene } from '@/state/scene';
 import { findEntry } from '@/visualizations/registry';
 import type { SceneProps, VisualizationModule } from '@/visualizations/types';
+import { SceneBoundary } from './SceneBoundary';
+import { toast } from './toast-store';
+
+interface Frozen {
+  lyrics: LyricsDocument | null;
+  track: TrackRef | null;
+  interpretation: InterpretationPlan | null;
+  at: number;
+}
+
+/** A scene that crashed: show the plain one instead, and say so. */
+function sceneFailed(name: string, error: unknown) {
+  console.error(`[stage] ${name} stopped working`, error);
+  toast(`${name} stopped working. Showing Prelude instead.`, 'warning');
+  useDirector.getState().setMode('manual');
+  useScene.getState().select('prelude');
+}
 
 interface Layer {
   key: string;
@@ -21,7 +41,7 @@ interface Layer {
   /** How this layer arrives and, later, leaves. */
   transition: SceneTransitionId;
   /** Exiting layers keep the song they were showing, frozen at the moment they left. */
-  frozen?: { lyrics: LyricsDocument | null; track: TrackRef | null; at: number };
+  frozen?: Frozen;
 }
 
 const getTime = () => runtime.position();
@@ -44,6 +64,7 @@ export function Stage() {
   const lyrics = usePlayback((s) => s.lyrics);
   const track = usePlayback((s) => s.track);
   const discontinuity = usePlayback((s) => s.discontinuity);
+  const interpretation = useDirector((s) => s.interpretation);
   const reducedMotion = useReducedMotion();
   // Read through a ref so the hand-off helper below stays stable across renders.
   const reducedRef = useRef(reducedMotion);
@@ -61,11 +82,13 @@ export function Stage() {
     at: number;
     lyrics: LyricsDocument | null;
     track: TrackRef | null;
+    interpretation: InterpretationPlan | null;
   }>({
     key: null,
     at: 0,
     lyrics: null,
     track: null,
+    interpretation: null,
   });
   useTicker(() => {
     const s = usePlayback.getState();
@@ -84,11 +107,14 @@ export function Stage() {
     const retiring: string[] = [];
     setLayers((prev) => [
       // Layers already on their way out finish their own exit undisturbed.
-      ...prev.map((l) => {
-        if (l.phase === 'exit') return l;
-        retiring.push(l.key);
-        return { ...l, phase: 'exit' as const, transition: id, frozen: l.frozen ?? frozen };
-      }),
+      // (only the newest of them, so quick switching never piles scenes up).
+      ...prev
+        .filter((l, i) => l.phase !== 'exit' || i === prev.length - 1)
+        .map((l) => {
+          if (l.phase === 'exit') return l;
+          retiring.push(l.key);
+          return { ...l, phase: 'exit' as const, transition: id, frozen: l.frozen ?? frozen };
+        }),
       { key, mod, variation: v, phase: 'enter', transition: id },
     ]);
     requestAnimationFrame(() =>
@@ -106,14 +132,19 @@ export function Stage() {
     let cancelled = false;
     const entry = findEntry(sceneId);
     if (!entry) return;
-    void entry.load().then((mod) => {
-      if (cancelled) return;
-      const frozen = pendingFrozen.current;
-      pendingFrozen.current = undefined;
-      surface(mod, variation, frozen, useScene.getState().transition);
-      const v = mod.meta.variations.find((x) => x.id === variation);
-      setLabel(`${mod.meta.name}${v && mod.meta.variations.length > 1 ? ` · ${v.name}` : ''}`);
-    });
+    entry.load().then(
+      (mod) => {
+        if (cancelled) return;
+        const frozen = pendingFrozen.current;
+        pendingFrozen.current = undefined;
+        surface(mod, variation, frozen, useScene.getState().transition);
+        const v = mod.meta.variations.find((x) => x.id === variation);
+        setLabel(`${mod.meta.name}${v && mod.meta.variations.length > 1 ? ` · ${v.name}` : ''}`);
+      },
+      (err: unknown) => {
+        if (!cancelled && sceneId !== 'prelude') sceneFailed(entry.meta.name, err);
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -124,8 +155,13 @@ export function Stage() {
     const prev = last.current;
     const key = track?.key ?? null;
     if (prev.key === key) return;
-    const frozen = { lyrics: prev.lyrics, track: prev.track, at: prev.at };
-    last.current = { key, at: 0, lyrics, track };
+    const frozen = {
+      lyrics: prev.lyrics,
+      track: prev.track,
+      interpretation: prev.interpretation,
+      at: prev.at,
+    };
+    last.current = { key, at: 0, lyrics, track, interpretation };
     if (prev.key === null || reducedMotion) return;
     setLayers((ls) => {
       const live = ls.find((l) => l.phase !== 'exit');
@@ -137,12 +173,17 @@ export function Stage() {
       } else if (live) queueMicrotask(() => surface(live.mod, live.variation, frozen));
       return ls;
     });
+    // The analysis is copied as it was when the song changed; later refinements don't hand over.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track, lyrics, reducedMotion]);
 
   // Lyrics can arrive or change for the same song (imported, edited): keep the hand-off copy fresh.
   useEffect(() => {
-    if ((track?.key ?? null) === last.current.key) last.current.lyrics = lyrics;
-  }, [track, lyrics]);
+    if ((track?.key ?? null) === last.current.key) {
+      last.current.lyrics = lyrics;
+      last.current.interpretation = interpretation;
+    }
+  }, [track, lyrics, interpretation]);
 
   // The scene name appears briefly after a switch, then gets out of the way.
   useEffect(() => {
@@ -159,10 +200,11 @@ export function Stage() {
         const props: SceneProps = {
           lyrics: f ? f.lyrics : lyrics,
           track: f ? f.track : track,
+          interpretation: f ? f.interpretation : interpretation,
           variation: l.variation,
           quality,
           reducedMotion,
-          seed: 7,
+          seed: seedFor((f ? f.track : track)?.key ?? ''),
           getTime: f ? () => f.at : getTime,
           discontinuity,
         };
@@ -174,7 +216,9 @@ export function Stage() {
             data-phase={l.phase}
             style={layerStyle(sceneTransitions[l.transition], l.phase)}
           >
-            <Scene {...props} />
+            <SceneBoundary onError={(e) => sceneFailed(l.mod.meta.name, e)}>
+              <Scene {...props} />
+            </SceneBoundary>
           </div>
         );
       })}

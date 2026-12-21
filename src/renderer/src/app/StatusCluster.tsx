@@ -62,6 +62,14 @@ export function StatusCluster({
         </div>
       </dl>
       <button
+        className="iconbtn status__help"
+        aria-label="Keyboard shortcuts"
+        title="Keyboard shortcuts (?)"
+        onClick={() => useUi.setState((s) => ({ shortcuts: !s.shortcuts }))}
+      >
+        ?
+      </button>
+      <button
         className="iconbtn"
         aria-label={isFullScreen ? 'Exit fullscreen' : 'Fullscreen'}
         onClick={() => windowCommand('toggle-fullscreen')}

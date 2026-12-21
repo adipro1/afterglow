@@ -1,6 +1,6 @@
 /* ═════════════ Messages — shared ═════════════ */
 .messages-scene {
-  --msg-font: clamp(13.5px, 1.32cqw, 17px);
+  --msg-font: clamp(16px, min(2cqw, 4.3cqh), 34px);
   --bubble-in: color-mix(in oklab, #1e1b22 90%, var(--tint-1));
   --bubble-in-text: color-mix(in oklab, #efe9e1 82%, var(--tint-1));
   --bubble-out-top: color-mix(in oklab, var(--tint-2) 88%, white);
@@ -25,14 +25,27 @@
   letter-spacing: -0.006em;
   text-wrap: pretty;
   user-select: none;
+  isolation: isolate;
+  overflow-wrap: anywhere;
+}
+.bubble__skin {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
 }
 .bubble--in {
-  background: var(--bubble-in);
   color: var(--bubble-in-text);
+}
+.bubble--in .bubble__skin,
+.bubble--in.bubble--typing {
+  background: var(--bubble-in);
   box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.05);
 }
-.bubble--out {
+.bubble--out .bubble__skin {
   background: linear-gradient(180deg, var(--bubble-out-top), var(--bubble-out));
+}
+.bubble--out {
   color: var(--bubble-out-text);
 }
 /* Grouped bubbles tuck their corners on the speaker's side, like a real thread. */
@@ -48,26 +61,11 @@
 .bubble--out:not(.is-last) {
   border-bottom-right-radius: 0.38em;
 }
-.bubble__tail {
-  position: absolute;
-  bottom: 0;
-  width: 0.62em;
-  height: 0.84em;
-}
-.bubble--in .bubble__tail {
-  left: -0.26em;
-  fill: var(--bubble-in);
-  transform: scaleX(-1);
-}
-.bubble--out .bubble__tail {
-  right: -0.26em;
-  fill: var(--bubble-out);
-}
 .bubble--in.is-last {
-  border-bottom-left-radius: 0.5em;
+  border-bottom-left-radius: 0.3em;
 }
 .bubble--out.is-last {
-  border-bottom-right-radius: 0.5em;
+  border-bottom-right-radius: 0.3em;
 }
 
 /* Words light up as they're sung (incoming); outgoing text was already typed.
@@ -76,14 +74,21 @@
   transition: opacity 320ms var(--ease-out-quart);
 }
 .bw[data-sung='0'] {
-  opacity: 0.3;
+  opacity: 0.34;
+}
+/* A sent line is typed: its words are not there until they are sung. */
+.bubble--out .bw[data-sung='0'] {
+  opacity: 0;
+}
+.bubble--out .bw {
+  transition-duration: 160ms;
 }
 
-/* Tapback: a small badge perched on the bubble's top corner, with the two "thought" dots. */
+/* Tapback: a small badge perched on the bubble's top corner. */
 .tapback {
   position: absolute;
-  top: -1.35em;
-  right: -1.35em;
+  top: -0.95em;
+  right: -0.8em;
   width: 1.9em;
   height: 1.9em;
   opacity: 0;
@@ -94,7 +99,93 @@
 }
 .bubble--out .tapback {
   right: auto;
-  left: -1.35em;
+  left: -0.8em;
+  transform-origin: 70% 90%;
+}
+.tapback__face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--tint-2) 85%, white);
+  box-shadow:
+    0 0 0 2px var(--ink-1),
+    0 6px 16px -4px rgb(0 0 0 / 0.6);
+  color: white;
+}
+.tapback__face svg {
+  width: 58%;
+  height: 58%;
+  fill: currentColor;
+}
+.tapback__face b {
+  font-size: 0.72em;
+  font-weight: 800;
+  letter-spacing: -0.06em;
+}
+.bubble--typing {
+  background: var(--bubble-in);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.05);
+}
+.bubble--out .bubble__skin {
+  background: linear-gradient(180deg, var(--bubble-out-top), var(--bubble-out));
+}
+.bubble--out {
+  color: var(--bubble-out-text);
+}
+/* Grouped bubbles tuck their corners on the speaker's side, like a real thread. */
+.bubble--in:not(.is-first) {
+  border-top-left-radius: 0.38em;
+}
+.bubble--in:not(.is-last) {
+  border-bottom-left-radius: 0.38em;
+}
+.bubble--out:not(.is-first) {
+  border-top-right-radius: 0.38em;
+}
+.bubble--out:not(.is-last) {
+  border-bottom-right-radius: 0.38em;
+}
+.bubble--in.is-last {
+  border-bottom-left-radius: 0.3em;
+}
+.bubble--out.is-last {
+  border-bottom-right-radius: 0.3em;
+}
+
+/* Words light up as they're sung (incoming); outgoing text was already typed.
+   Opacity only — a per-word blur filter would cost a GPU pass per word. */
+.bw {
+  transition: opacity 320ms var(--ease-out-quart);
+}
+.bw[data-sung='0'] {
+  opacity: 0.34;
+}
+/* A sent line is typed: its words are not there until they are sung. */
+.bubble--out .bw[data-sung='0'] {
+  opacity: 0;
+}
+.bubble--out .bw {
+  transition-duration: 160ms;
+}
+
+/* Tapback: a small badge perched on the bubble's top corner. */
+.tapback {
+  position: absolute;
+  top: -0.95em;
+  right: -0.8em;
+  width: 1.9em;
+  height: 1.9em;
+  opacity: 0;
+  transform: scale(0.2);
+  transform-origin: 30% 90%;
+  will-change: transform, opacity;
+  z-index: 2;
+}
+.bubble--out .tapback {
+  right: auto;
+  left: -0.8em;
   transform-origin: 70% 90%;
 }
 .tapback__face {
@@ -187,7 +278,7 @@
 }
 .msg-thread__rig {
   position: relative;
-  width: min(980px, 74cqw, 132cqh);
+  width: min(1500px, 84cqw, 168cqh);
   z-index: 2;
   transform-origin: 50% 50%;
 }
@@ -196,39 +287,19 @@
 }
 .msg-thread__window {
   width: 100%;
-  aspect-ratio: 16 / 10.4;
-  max-height: 94cqh;
+  aspect-ratio: 16 / 9.4;
 }
 .msg-thread__window .edge-panel__body {
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* A long line being typed must scroll in its field, never widen the window. */
+  grid-template-columns: minmax(0, 1fr);
 }
-.msg-thread__art {
-  position: absolute;
-  right: 0;
-  bottom: 2cqh;
-  width: min(34cqh, 24cqw);
-  aspect-ratio: 1;
-  z-index: 1;
-}
-.msg-thread__art .edge-panel {
-  width: 100%;
-  height: 100%;
-}
-.msg-thread__art-inner {
-  position: absolute;
-  inset: 0;
-}
-.msg-thread__art-inner .artwork {
-  border-radius: 10px;
-  box-shadow: none;
-}
-
 .thread-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 22px 26px 14px;
+  padding: 20px 26px 12px;
   border-bottom: 1px solid var(--ink-line);
 }
 .thread-head__who {
@@ -236,8 +307,16 @@
   align-items: center;
   gap: 12px;
 }
-.thread-head__avatar .artwork {
-  border-radius: 9px;
+.thread-head__avatar {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--tint-2), white 18%), var(--tint-2));
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
 }
 .thread-head__name {
   font-weight: 600;
@@ -285,32 +364,14 @@
   position: relative;
   overflow: hidden;
   margin: 0 auto -64px;
-  width: min(640px, 82%);
+  width: 84%;
   /* Extends down behind the compose bar so a sent bubble can rise out of the field. */
-}
-/* Older messages dissolve into the dark as they scroll away. A gradient overlay in the
-   window's own colour does this for free; a CSS mask would cost a GPU pass every frame. */
-.thread-fade {
-  position: absolute;
-  left: -4%;
-  right: -4%;
-  top: 0;
-  height: 36%;
-  pointer-events: none;
-  z-index: 3;
-  background: linear-gradient(
-    180deg,
-    var(--ink-1) 0%,
-    color-mix(in oklab, var(--ink-1), transparent 12%) 18%,
-    color-mix(in oklab, var(--ink-1), transparent 60%) 58%,
-    transparent 100%
-  );
 }
 .thread-item {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 78px;
+  bottom: 86px;
   display: flex;
   will-change: transform, opacity;
 }
@@ -325,24 +386,21 @@
   text-align: center;
 }
 .thread-intro__avatar {
-  margin-bottom: 6px;
-  border-radius: 50%;
-  overflow: hidden;
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.08),
-    0 18px 40px -12px color-mix(in oklab, var(--tint-2), transparent 40%);
+  width: min(24cqh, 220px);
+  height: min(24cqh, 220px);
+  margin-bottom: 14px;
 }
 .thread-intro__avatar .artwork {
-  border-radius: 50%;
+  box-shadow: 0 24px 60px -16px color-mix(in oklab, var(--tint-2), transparent 45%);
 }
 .thread-intro__name {
-  font-size: 17px;
+  font-size: clamp(22px, 2.5cqw, 40px);
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.025em;
   color: var(--text-hi);
 }
 .thread-intro__meta {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-lo);
 }
 .thread-item.side-in {
@@ -359,7 +417,7 @@
   justify-content: center;
 }
 .thread-sep {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-lo);
   letter-spacing: 0.01em;
 }
@@ -371,7 +429,7 @@
   position: relative;
   height: 14px;
   min-width: 80px;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-lo);
   text-align: right;
   padding-right: 4px;
@@ -408,7 +466,7 @@
   align-items: center;
   gap: 12px;
   margin: 0 auto;
-  width: min(680px, 86%);
+  width: 88%;
   padding: 10px 0 22px;
 }
 .compose__plus {
@@ -426,21 +484,41 @@
   flex: 1;
   display: flex;
   align-items: center;
-  min-height: 34px;
-  padding: 0 14px;
-  border-radius: 17px;
+  height: calc(var(--msg-font) * 1.9);
+  padding: 0 0.9em;
+  border-radius: 999px;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.09);
   font-size: var(--msg-font);
   white-space: nowrap;
   overflow: hidden;
 }
+/* Long lines scroll: the end, where the caret is, always stays in view. */
+.compose__scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+.compose__line:has(.compose__text:not(:empty):dir(rtl)) {
+  flex-direction: row-reverse;
+}
+.compose__line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin-right: auto;
+}
 .compose__placeholder {
   position: absolute;
+  margin-left: 0.22em;
   color: var(--text-lo);
-  transition: opacity 200ms;
+  /* Returns only after the sent words have left the field. */
+  transition: opacity 260ms 300ms;
 }
 .compose__field[data-state='typing'] .compose__placeholder {
   opacity: 0;
+  transition: opacity 60ms;
 }
 .compose__text {
   display: inline-block;
