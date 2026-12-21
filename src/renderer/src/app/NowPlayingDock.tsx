@@ -1,4 +1,8 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { EdgePanel } from '@/design/EdgePanel';
 import { Artwork } from '@/design/Artwork';
 import { Icon } from '@/design/Icon';
@@ -60,6 +64,17 @@ export function NowPlayingDock({ hidden }: { hidden: boolean }) {
     scrubbing.current = null;
   };
 
+  // Left and right work everywhere; the bar itself also has the other usual slider keys.
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (!controllable) return;
+    const by = { ArrowUp: 5000, ArrowDown: -5000, PageUp: 15_000, PageDown: -15_000 }[e.key];
+    if (e.key === 'Home') src.seek(0);
+    else if (e.key === 'End') src.seek(Math.max(0, duration - 1000));
+    else if (by) src.seek(Math.max(0, Math.min(duration, runtime.position() + by)));
+    else return;
+    e.preventDefault();
+  };
+
   return (
     <EdgePanel
       className={`dock ${hidden ? 'is-hidden' : ''}`}
@@ -106,6 +121,7 @@ export function NowPlayingDock({ hidden }: { hidden: boolean }) {
           aria-label="Song position"
           aria-valuemin={0}
           aria-valuemax={Math.round(duration / 1000)}
+          onKeyDown={onKey}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}

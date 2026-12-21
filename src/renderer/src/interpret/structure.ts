@@ -59,6 +59,42 @@ export function lineSimilarity(a: readonly string[], b: readonly string[]): numb
   return shared / Math.max(a.length, b.length);
 }
 
+/**
+ * Gives every line a number, the same one for lines that are (nearly) the same words: each line
+ * joins the first line it resembles. Two similar lines share most of their words, so at least one
+ * of a line's few rarest words must be shared: only those are compared, which keeps even
+ * thousands of lines quick.
+ */
+function sameLines(words: readonly string[][]): number[] {
+  const count = new Map<string, number>();
+  for (const w of words) for (const x of new Set(w)) count.set(x, (count.get(x) ?? 0) + 1);
+  const ids = new Map<string, number>();
+  const firsts: string[][] = [];
+  const withWord = new Map<string, number[]>();
+  return words.map((w) => {
+    const key = w.join(' ');
+    const known = ids.get(key);
+    if (known !== undefined) return known;
+    const rare = [...w].sort((a, b) => count.get(a)! - count.get(b)!);
+    const need = w.length - Math.ceil(w.length * STRUCTURE.lineSimilarity) + 1;
+    const near = new Set(rare.slice(0, need).flatMap((x) => withWord.get(x) ?? []));
+    for (const id of near) {
+      if (lineSimilarity(w, firsts[id]!) >= STRUCTURE.lineSimilarity) {
+        ids.set(key, id);
+        return id;
+      }
+    }
+    const id = firsts.push(w) - 1;
+    ids.set(key, id);
+    for (const x of new Set(w)) {
+      const at = withWord.get(x);
+      if (at) at.push(id);
+      else withWord.set(x, [id]);
+    }
+    return id;
+  });
+}
+
 /** Every word of `part` appears in `whole` — "Never read" is a fragment of "Delivered, but never read". */
 const isFragmentOf = (part: readonly string[], whole: readonly string[]) =>
   part.length > 0 && part.length < whole.length && part.every((w) => whole.includes(w));
@@ -100,16 +136,20 @@ export function analyseStructure(
     }
   }
 
-  // Which lines recur somewhere outside their own block?
+  // Which lines are the same line, sung again?
+  const idOf = sameLines(words);
+
+  // Which lines recur somewhere outside their own block? (Lines without words never do.)
   const blockIndex = new Int32Array(n);
   blocks.forEach((b, k) => blockIndex.fill(k, b.from, b.to));
+  const firstBlock = new Map<number, number>();
+  const lastBlock = new Map<number, number>();
+  idOf.forEach((id, i) => {
+    if (!firstBlock.has(id)) firstBlock.set(id, blockIndex[i]!);
+    lastBlock.set(id, blockIndex[i]!);
+  });
   const recursElsewhere = (i: number) =>
-    words.some(
-      (w, j) =>
-        j !== i &&
-        blockIndex[j] !== blockIndex[i] &&
-        lineSimilarity(words[i]!, w) >= STRUCTURE.lineSimilarity,
-    );
+    words[i]!.length > 0 && firstBlock.get(idOf[i]!) !== lastBlock.get(idOf[i]!);
 
   // 2) Carve long blocks where a recurring run (a chorus with no pause before it) begins or ends.
   blocks = blocks.flatMap((b) => {
@@ -133,14 +173,8 @@ export function analyseStructure(
     const [s, l] = a.to - a.from <= b.to - b.from ? [a, b] : [b, a];
     if ((s.to - s.from) / (l.to - l.from) < 0.5) return 0;
     let hit = 0;
-    for (let i = s.from; i < s.to; i++) {
-      for (let j = l.from; j < l.to; j++) {
-        if (lineSimilarity(words[i]!, words[j]!) >= STRUCTURE.lineSimilarity) {
-          hit++;
-          break;
-        }
-      }
-    }
+    const there = new Set(idOf.slice(l.from, l.to));
+    for (let i = s.from; i < s.to; i++) if (words[i]!.length && there.has(idOf[i]!)) hit++;
     return hit / (s.to - s.from);
   };
   const groupOf = blocks.map((_, i) => i);

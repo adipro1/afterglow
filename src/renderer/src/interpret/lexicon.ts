@@ -237,7 +237,8 @@ export const stopwords: ReadonlySet<string> = new Set(
     'i im ive id ill me my mine you youre youve youd youll your yours we us our they them their ' +
     'he him his she her it its this that these those there here what when where who how why ' +
     'just still then than too very all any some only if do does did dont cant wont not no yes ' +
-    'oh ooh yeah la na hey uh up down out over again into like got get gonna wanna one'
+    'oh ooh yeah la na hey uh up down out over again into like got get gonna wanna one ' +
+    'because cause before after said say says until till while'
   ).split(' '),
 );
 

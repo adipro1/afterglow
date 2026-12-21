@@ -205,7 +205,7 @@ A new visualisation needs nothing more than `themes`, `energy`, `moods` and `esc
   - Playing a generated audio file.
   - All lyrics and audio in the tests are original or generated.
 
-## Performance — still to confirm at full power
+## Speed
 
 The director adds one small lookup per frame (a binary search, plus a write only when the section
 changes). All the analysis happens once per song, not per frame.
@@ -224,9 +224,17 @@ using about half the CPU. Windows was clearly slowing everything down. To check 
 (ms = the app's own work per frame.)
 
 Phase 4 does no more work per frame than Phase 3 under the same conditions. The frame rate
-varied run to run, in both directions, because the computer was throttled. The 60 fps check
-(`npx playwright test tests/e2e/perf.spec.ts`) must be re-run on mains power before Phase 4 is
-called done.
+varied run to run, in both directions, because the computer was throttled.
+
+**Update, 22 Dec 2026 (Phase 4.5 code, on mains power, measured alone):** all four scenes hold
+60 fps, and 95 % of frames arrive on time (16.8 ms). The outstanding check is done.
+
+| Scene       | Frame rate | Our work per frame |
+| ----------- | ---------- | ------------------ |
+| Thread      | 59.5 fps   | 0.48 ms            |
+| Lock Screen | 60.0 fps   | 0.35 ms            |
+| Drift       | 60.0 fps   | 0.40 ms            |
+| Prelude     | 60.0 fps   | 0.56 ms            |
 
 Two screenshot tests also stalled for minutes during that session, one of them in code Phase 4
 doesn't touch. This is consistent with Windows turning the display off on battery, which stops

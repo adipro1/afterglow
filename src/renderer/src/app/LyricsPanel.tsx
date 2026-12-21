@@ -4,12 +4,12 @@ import { EdgePanel } from '@/design/EdgePanel';
 import { Icon } from '@/design/Icon';
 import { useDirector } from '@/director/store';
 import { backToDemo, importLyricsFile, openAudioFiles, type ImportResult } from '@/lyrics/importer';
-import { toLrc } from '@/lyrics/formats';
 import { lyricsLibrary } from '@/lyrics/library';
 import { usePlayback } from '@/state/playback';
 import { findEntry } from '@/visualizations/registry';
 import { formatTime } from './format';
 import { openTimingEditor } from './timing';
+import { exportLyrics } from './export-lyrics';
 import { toast } from './toast-store';
 import { seekTo } from './transport';
 import { useUi } from './ui';
@@ -63,6 +63,7 @@ async function removeLyrics(trackKey: string) {
 
 /** Report an import to the user: one line, plus any warnings as detail. */
 export function report(r: ImportResult): void {
+  if (r.superseded) return;
   toast(
     r.message,
     r.ok ? (r.warnings.length ? 'warning' : 'success') : 'error',
@@ -112,21 +113,6 @@ export function LyricsPanel() {
       setBusy(false);
     }
   };
-  const exportLrc = async () => {
-    if (!lyrics || !track) return;
-    const text = toLrc(lyrics, {
-      title: track.title,
-      artist: track.artists.join(', '),
-      album: track.album,
-      lengthMs: track.durationMs,
-    });
-    const saved = await window.afterglow?.lyrics.export({
-      fileName: `${track.artists[0] ?? 'Lyrics'} - ${track.title}.lrc`,
-      text,
-    });
-    if (saved) toast('Lyrics exported.', 'success');
-  };
-
   const cueFor = (i: number) => plan?.cues.find((c) => c.sections.includes(i));
 
   return (
@@ -187,7 +173,10 @@ export function LyricsPanel() {
               <Icon name="tap" size={14} /> {lyrics?.lines.length ? 'Adjust timing' : 'Time lyrics'}
             </button>
             {lyrics && lyrics.lines.length > 0 && window.afterglow && (
-              <button className="btn btn--quiet" onClick={() => void exportLrc()}>
+              <button
+                className="btn btn--quiet"
+                onClick={() => track && void exportLyrics(track, lyrics)}
+              >
                 Export .lrc
               </button>
             )}
@@ -235,6 +224,7 @@ export function LyricsPanel() {
               <div className="seg" role="group" aria-label="Director">
                 <button
                   className={mode === 'auto' ? 'is-on' : ''}
+                  aria-pressed={mode === 'auto'}
                   onClick={() => useDirector.getState().setMode('auto')}
                   data-testid="director-auto"
                 >
@@ -242,6 +232,7 @@ export function LyricsPanel() {
                 </button>
                 <button
                   className={mode === 'manual' ? 'is-on' : ''}
+                  aria-pressed={mode === 'manual'}
                   onClick={() => useDirector.getState().setMode('manual')}
                 >
                   Manual

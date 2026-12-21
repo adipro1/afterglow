@@ -12,6 +12,7 @@
     "src/shared/**/*",
     "tests/unit/**/*",
     "src/main/lyrics-library.ts",
-    "src/main/settings-store.ts"
+    "src/main/settings-store.ts",
+    "src/main/write-file.ts"
   ]
 }

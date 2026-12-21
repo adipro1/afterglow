@@ -127,11 +127,11 @@ export function stampWord(d: Draft, li: number, wi: number, t: number): Draft {
     const at = round(t);
     const words = l.words.slice();
     words[wi] = { ...words[wi]!, startMs: at };
-    // Later words tapped earlier than this one are now wrong: clear them.
-    for (let k = wi + 1; k < words.length; k++) {
-      if (words[k]!.startMs !== null && words[k]!.startMs! < at)
-        words[k] = { ...words[k]!, startMs: null };
-    }
+    // Words are sung in order: any that now contradict this tap are cleared.
+    words.forEach((w, k) => {
+      if (w.startMs !== null && (k > wi ? w.startMs < at : k < wi && w.startMs > at))
+        words[k] = { ...w, startMs: null };
+    });
     const startMs = wi === 0 ? at : Math.min(l.startMs ?? at, at);
     // An end from the old timing can't come before (or right on) the word just sung.
     const endMs = l.endMs !== null && l.endMs < at + MIN_WORD_MS ? null : l.endMs;
@@ -141,9 +141,11 @@ export function stampWord(d: Draft, li: number, wi: number, t: number): Draft {
 
 export function clearWord(d: Draft, li: number, wi: number): Draft {
   return withLine(d, li, (l) => {
-    if (!l.words[wi]) return l;
+    if (!l.words[wi] || l.words[wi].startMs === null) return l;
     const words = l.words.slice();
     words[wi] = { ...words[wi]!, startMs: null };
+    // With its last timed word gone, nothing says when the line starts any more.
+    if (words.every((w) => w.startMs === null)) return { ...l, words, startMs: null, endMs: null };
     return { ...l, words };
   });
 }
@@ -157,7 +159,10 @@ export function shiftLine(d: Draft, i: number, deltaMs: number): Draft {
       ...l,
       startMs: l.startMs + delta,
       endMs: l.endMs === null ? null : l.endMs + delta,
-      words: l.words.map((w) => ({ ...w, startMs: w.startMs === null ? null : w.startMs + delta })),
+      words: l.words.map((w) => ({
+        ...w,
+        startMs: w.startMs === null ? null : round(w.startMs + delta),
+      })),
     };
   });
 }
@@ -173,6 +178,9 @@ export const timedCount = (d: Draft) => d.lines.filter(isTimed).length;
 export const wordsTimed = (l: DraftLine) =>
   l.words.length > 0 && l.words.every((w) => w.startMs !== null);
 
+/** Shorter gaps are only a breath between lines. */
+const SILENCE_MS = 1500;
+
 /** Lines whose explicit end leaves an audible silence before the next one. */
 export function endsInSilence(d: Draft, i: number): boolean {
   const end = d.lines[i]?.endMs ?? null;
@@ -180,7 +188,7 @@ export function endsInSilence(d: Draft, i: number): boolean {
   const next = Math.min(
     ...d.lines.map((l) => (l.startMs !== null && l.startMs >= end ? l.startMs : Infinity)),
   );
-  return next - end >= 400;
+  return next - end >= SILENCE_MS;
 }
 
 /** The line playing at time t (by its tapped start), for highlighting. */
@@ -200,7 +208,13 @@ export function lineAt(d: Draft, t: number): number {
 
 /** Fill untapped words between tapped neighbours, weighted by word length. */
 function fillWords(words: DraftWord[], start: number, end: number): LyricWord[] {
-  const known = words.map((w, i) => (i === 0 && w.startMs === null ? start : w.startMs));
+  // Inside the line and in order, whatever the taps say (an offset can push words before zero).
+  let floor = start;
+  const known = words.map((w, i) => {
+    if (w.startMs === null) return i === 0 ? start : null;
+    floor = Math.max(floor, w.startMs);
+    return floor;
+  });
   let i = 0;
   while (i < words.length) {
     if (known[i] !== null) {

@@ -17,6 +17,23 @@ async function readCover(url: string): Promise<ArtPalette> {
   return paletteFromPixels(ctx.getImageData(0, 0, SIZE, SIZE).data);
 }
 
+/** Read the covers of songs about to play: the first one now, the others in the background. */
+export async function loadPalettes(
+  songs: readonly { key?: string; artworkUrl?: string }[],
+): Promise<void> {
+  const load = async (s: (typeof songs)[number] | undefined) => {
+    if (!s?.key || !s.artworkUrl || cache.has(s.key)) return;
+    await readCover(s.artworkUrl).then(
+      (p) => void cache.set(s.key!, p),
+      () => undefined,
+    );
+  };
+  await load(songs[0]);
+  void (async () => {
+    for (const s of songs.slice(1)) await load(s);
+  })();
+}
+
 /** The colours of the song that's playing: from its cover, or its own generated pair. */
 export function usePalette(track: TrackRef | null): ArtPalette {
   const [, redraw] = useState(0);

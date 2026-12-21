@@ -1,5 +1,6 @@
 import type { LyricsVersion } from '@shared/ipc';
 import { runtime, usePlayback, createDemoSource } from '@/state/playback';
+import { loadPalettes } from '@/design/usePalette';
 import { describeAudioFiles } from '@/playback/audio-file';
 import { LocalFilePlaybackSource, localTrackKey } from '@/playback/local-file-source';
 import { editor, useEditor } from './editor-store';
@@ -20,6 +21,8 @@ export interface ImportResult {
   warnings: string[];
   /** Song whose earlier lyrics were replaced: the import can be undone. */
   replacedFor?: string;
+  /** The user opened something else while this was still being read: say nothing. */
+  superseded?: boolean;
 }
 
 /** The song lyrics are for. */
@@ -118,6 +121,9 @@ export async function importLyricsFile(
   }
 }
 
+/** Counts requests to change what plays: only the newest may win. */
+let request = 0;
+
 /** Play the user's own audio files (in the order given). */
 export async function openAudioFiles(
   files: readonly File[],
@@ -125,7 +131,13 @@ export async function openAudioFiles(
 ): Promise<ImportResult & { tracks: (Target & { fileName: string })[] }> {
   const audio = files.filter(isAudioFile);
   if (!audio.length) return { ...fail('No audio files there.'), tracks: [] };
+  const mine = ++request;
   const described = await describeAudioFiles(audio);
+  const tracks = described.map((f) => ({
+    key: f.key!,
+    title: f.title ?? baseName(f.name),
+    fileName: f.name,
+  }));
   const skipped: string[] = [];
   let live = false;
   const src = new LocalFilePlaybackSource(described, {
@@ -136,6 +148,12 @@ export async function openAudioFiles(
   } catch (err) {
     src.dispose();
     return { ...fail((err as Error).message), tracks: [] };
+  }
+  // The song's colours are known before it appears.
+  await loadPalettes(described);
+  if (mine !== request) {
+    src.dispose();
+    return { ok: true, message: '', warnings: [], tracks, superseded: true };
   }
   live = true;
   // Lyrics saved before songs had fingerprints were filed under name + size.
@@ -152,15 +170,12 @@ export async function openAudioFiles(
       ? `Playing “${track.title}” with your saved lyrics.`
       : `Playing “${track.title}”. Add its lyrics: drop an .lrc file or press L.`,
     warnings: skipped.map((n) => `"${n}" can't be played.`),
-    tracks: described.map((f) => ({
-      key: f.key!,
-      title: f.title ?? baseName(f.name),
-      fileName: f.name,
-    })),
+    tracks,
   };
 }
 
 export function backToDemo(): void {
+  request++;
   if (runtime.source.kind === 'demo') return;
   if (useEditor.getState().open) editor.close();
   runtime.setSource(createDemoSource());
@@ -225,6 +240,7 @@ export async function importDropped(
         ? (done[0]?.message ?? `Playing “${now?.title}”, without lyrics.`)
         : `Playing “${now?.title}”. Lyrics added to ${plural(done.length, 'song')}.`,
       warnings,
+      ...(opened.superseded ? { superseded: true } : {}),
       ...(single && done[0]?.replacedFor ? { replacedFor: done[0].replacedFor } : {}),
     },
   ];

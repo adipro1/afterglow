@@ -210,6 +210,8 @@ export const editor = {
   back() {
     const { draft, cursor, mode } = useEditor.getState();
     if (!draft) return;
+    // At the very start there is no tap to take back.
+    if (cursor.line === 0 && (mode === 'lines' || cursor.word === 0)) return;
     if (mode === 'words' && cursor.word > 0) {
       const word = cursor.word - 1;
       commit(clearWord(draft, cursor.line, word), { cursor: { line: cursor.line, word } });

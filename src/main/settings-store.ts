@@ -1,7 +1,8 @@
 import { app } from 'electron';
-import { promises as fs, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SettingsSchema, defaultSettings, type Settings } from '@shared/settings';
+import { writeAtomic } from './write-file';
 
 /**
  * Small JSON settings store in the user's app-data folder.
@@ -53,10 +54,8 @@ export class SettingsStore {
   }
 
   private async writeNow(): Promise<void> {
-    const tmp = `${this.file}.tmp`;
     try {
-      await fs.writeFile(tmp, JSON.stringify(this.data, null, 2), 'utf8');
-      await fs.rename(tmp, this.file);
+      await writeAtomic(this.file, JSON.stringify(this.data, null, 2));
     } catch (err) {
       console.error('[settings] write failed', err);
     }

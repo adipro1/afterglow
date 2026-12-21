@@ -5,7 +5,8 @@ import { useTicker } from '@/engine/ticker';
 import { editor, isOnSong, useEditor } from '@/lyrics/editor-store';
 import { endsInSilence, lineAt, timedCount, wordsTimed } from '@/lyrics/timing';
 import { runtime, usePlayback } from '@/state/playback';
-import { toast } from './toast-store';
+import { exportText } from './export-lyrics';
+import { dismissErrors, toast } from './toast-store';
 import { useUi } from './ui';
 import './panels.css';
 
@@ -81,15 +82,12 @@ export function TimingEditor() {
   const exportLrc = async () => {
     const text = editor.lrc();
     if (!text || !track) return toast('Tap at least one line before exporting.', 'warning');
-    const saved = await window.afterglow?.lyrics.export({
-      fileName: `${track.artists[0] ?? 'Lyrics'} - ${track.title}.lrc`,
-      text,
-    });
-    if (saved) toast('Lyrics exported.', 'success');
+    await exportText(track, text);
   };
 
   const finish = (discard = false) => {
     setConfirmClose(false);
+    if (discard) dismissErrors(); // "it is still here" is no longer true
     editor.close({ discard });
   };
   /** Esc asks once; Esc again goes back to editing (only the Discard button throws work away). */
@@ -103,6 +101,7 @@ export function TimingEditor() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (useUi.getState().shortcuts) return; // the list is in front of the editor
       const at = runtime.position(e.timeStamp);
       const ctrl = e.ctrlKey || e.metaKey;
       // A button reached with Tab is pressed with Enter or Space like any other.
@@ -132,6 +131,7 @@ export function TimingEditor() {
       else if (e.key === '{') editor.nudge(-250);
       else if (e.key === '}') editor.nudge(250);
       else if (e.key === 'w' || e.key === 'W') editor.toggleMode();
+      else if (e.key === 'h' || e.key === 'H') editor.select(cursor.line);
       else if (e.key === 'Escape') close();
       else if (e.key === 't' || e.key === 'T')
         handled = true; // already open
@@ -172,12 +172,14 @@ export function TimingEditor() {
         <div className="seg" role="group" aria-label="Tap mode">
           <button
             className={mode === 'lines' ? 'is-on' : ''}
+            aria-pressed={mode === 'lines'}
             onClick={() => mode !== 'lines' && editor.toggleMode()}
           >
             Lines
           </button>
           <button
             className={mode === 'words' ? 'is-on' : ''}
+            aria-pressed={mode === 'words'}
             onClick={() => mode !== 'words' && editor.toggleMode()}
             data-testid="mode-words"
           >
@@ -287,6 +289,9 @@ export function TimingEditor() {
         </span>
         <span>
           <kbd>W</kbd> words
+        </span>
+        <span>
+          <kbd>H</kbd> hear it
         </span>
         <span>
           <kbd>Space</kbd> play

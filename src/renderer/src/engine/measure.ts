@@ -41,6 +41,21 @@ export function useMeasure(
   return { sizes, els };
 }
 
+/** An element's inner size, tracked in a ref (no re-render, no reading per frame). */
+export function useClientSize(ref: RefObject<HTMLElement | null>) {
+  const size = useRef({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => (size.current = { w: el.clientWidth, h: el.clientHeight });
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    read();
+    return () => ro.disconnect();
+  }, [ref]);
+  return size;
+}
+
 /** An element's inner height, tracked in a ref (no re-render) as it resizes. */
 export function useClientHeight(ref: RefObject<HTMLElement | null>) {
   const h = useRef(0);

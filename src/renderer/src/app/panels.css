@@ -548,6 +548,11 @@ kbd {
   font-size: 15px;
   font-weight: 600;
 }
+.shortcuts__sub {
+  margin: 20px 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
 .shortcuts dl {
   display: grid;
   grid-template-columns: 1fr 1fr;

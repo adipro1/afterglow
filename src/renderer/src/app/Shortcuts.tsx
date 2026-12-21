@@ -17,6 +17,32 @@ const KEYS: [string, string][] = [
   ['Esc', 'Close'],
 ];
 
+const EDITOR_KEYS: [string, string][] = [
+  ['Enter', 'Tap the next line or word'],
+  ['⇧ Enter', 'The line ends here'],
+  ['⌫', 'Take back the last tap'],
+  ['↑ ↓', 'Move without tapping'],
+  ['[ ]', 'Nudge earlier or later'],
+  ['H', 'Hear the line'],
+  ['W', 'Lines or words'],
+  ['Ctrl Z', 'Undo'],
+];
+
+const Keys = ({ keys }: { keys: [string, string][] }) => (
+  <dl>
+    {keys.map(([k, what]) => (
+      <div key={k}>
+        <dt>
+          {k.split(' ').map((x) => (
+            <kbd key={x}>{x}</kbd>
+          ))}
+        </dt>
+        <dd>{what}</dd>
+      </div>
+    ))}
+  </dl>
+);
+
 /** Every keyboard shortcut in one place (press ?). */
 export function Shortcuts() {
   const open = useUi((s) => s.shortcuts);
@@ -46,18 +72,9 @@ export function Shortcuts() {
             <Icon name="close" size={14} />
           </button>
         </div>
-        <dl>
-          {KEYS.map(([k, what]) => (
-            <div key={k}>
-              <dt>
-                {k.split(' ').map((x) => (
-                  <kbd key={x}>{x}</kbd>
-                ))}
-              </dt>
-              <dd>{what}</dd>
-            </div>
-          ))}
-        </dl>
+        <Keys keys={KEYS} />
+        <div className="shortcuts__sub">While timing lyrics</div>
+        <Keys keys={EDITOR_KEYS} />
       </div>
     </div>
   );

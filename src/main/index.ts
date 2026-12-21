@@ -3,11 +3,13 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
   session,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron';
 import { promises as fs } from 'node:fs';
+import { join } from 'node:path';
 import {
   IpcChannels,
   LyricsExportSchema,
@@ -16,6 +18,7 @@ import {
   WindowCommandSchema,
   type WindowState,
 } from '@shared/ipc';
+import { declareAppProtocol, serveApp } from './app-protocol';
 import { LyricsLibrary } from './lyrics-library';
 import { SettingsStore } from './settings-store';
 import { createMainWindow, getWindowState } from './window';
@@ -29,6 +32,8 @@ if (userDataOverride) app.setPath('userData', userDataOverride);
 // the window loses focus — the visualisation keeps playing and must stay smooth.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
+
+declareAppProtocol();
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -52,6 +57,10 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(() => {
     app.setAppUserModelId('com.afterglow.app');
+    serveApp(join(__dirname, '../renderer'));
+    // Electron's hidden default menu would reload the page on Ctrl+R (losing the opened music) or
+    // zoom it. Only development needs it.
+    if (app.isPackaged || !process.env['ELECTRON_RENDERER_URL']) Menu.setApplicationMenu(null);
     const settings = new SettingsStore();
     // The page never needs the camera, microphone, location or notifications.
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, allow) => allow(false));
@@ -97,7 +106,7 @@ if (!app.requestSingleInstanceLock()) {
     handle(IpcChannels.lyricsExport, async (event, raw) => {
       const file = LyricsExportSchema.safeParse(raw);
       const win = BrowserWindow.fromWebContents(event.sender);
-      if (!file.success || !win) return false;
+      if (!file.success || !win) throw new Error('Those lyrics could not be exported.');
       // Only a name is suggested; the user picks the folder in the system dialog.
       const name = [...file.data.fileName]
         .map((ch) => (ch.charCodeAt(0) < 32 || '\\/:*?"<>|'.includes(ch) ? '_' : ch))

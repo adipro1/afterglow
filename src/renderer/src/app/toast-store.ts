@@ -45,3 +45,8 @@ export function toast(
 export function dismissToast(id: number): void {
   useToast.setState((s) => ({ queue: s.queue.filter((m) => m.id !== id) }));
 }
+
+/** Take back error messages about something that no longer exists. */
+export function dismissErrors(): void {
+  useToast.setState((s) => ({ queue: s.queue.filter((m) => m.tone !== 'error') }));
+}

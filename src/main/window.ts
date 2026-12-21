@@ -1,7 +1,8 @@
-import { app, BrowserWindow, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, screen, shell } from 'electron';
 import { join } from 'node:path';
 import { IpcChannels, type WindowState } from '@shared/ipc';
 import type { WindowBounds } from '@shared/settings';
+import { APP_URL } from './app-protocol';
 import type { SettingsStore } from './settings-store';
 
 const DEFAULT_SIZE = { width: 1440, height: 900 };
@@ -86,7 +87,22 @@ export function createMainWindow(settings: SettingsStore): BrowserWindow {
     console.error('[window] the page stopped:', details.reason);
     const again = Date.now() - lastCrash < 30_000;
     lastCrash = Date.now();
-    if (!again) win.webContents.reload();
+    if (!again) return win.webContents.reload();
+    void dialog
+      .showMessageBox(win, {
+        type: 'error',
+        title: 'AFTERGLOW',
+        message: 'AFTERGLOW stopped twice in a row.',
+        detail: 'This is often the graphics driver. Your saved lyrics are safe.',
+        buttons: ['Try again', 'Close'],
+        defaultId: 0,
+        cancelId: 1,
+      })
+      .then(({ response }) => {
+        if (win.isDestroyed()) return;
+        if (response === 0) win.webContents.reload();
+        else win.destroy();
+      });
   });
 
   const sendState = () => {
@@ -115,7 +131,7 @@ export function createMainWindow(settings: SettingsStore): BrowserWindow {
   const query: Record<string, string> = env['AFTERGLOW_TEST'] === '1' ? { test: '1' } : {};
   const devUrl = env['ELECTRON_RENDERER_URL'];
   if (devUrl) void win.loadURL(`${devUrl}${query['test'] ? '?test=1' : ''}`);
-  else void win.loadFile(join(__dirname, '../renderer/index.html'), { query });
+  else void win.loadURL(`${APP_URL}${query['test'] ? '?test=1' : ''}`);
 
   return win;
 }

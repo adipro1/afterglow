@@ -57,7 +57,12 @@ function buildItems(plan: ConversationPlan, s: ConversationStructure): Item[] {
     items.push({ kind: 'msg', key: m.id, m });
     if (m.side === 'out') {
       const nextOut = msgs.slice(i + 1).find((n) => n.side === 'out');
-      items.push({ kind: 'receipt', key: `rc:${m.id}`, m, hideAt: nextOut?.appearAt ?? Infinity });
+      items.push({
+        kind: 'receipt',
+        key: `rc:${m.id}`,
+        m,
+        hideAt: nextOut ? Math.max(m.appearAt + 600, nextOut.appearAt - 420) : Infinity,
+      });
     }
   }
   // The typing indicator for the next incoming message, or the one that just landed
@@ -181,9 +186,10 @@ export function Thread({
         applyReaction(el, m, t);
       } else if (it.kind === 'typing') {
         const from = it.m.typingFrom ?? 0;
-        scale = mix(0.5, 1, enter(t, from, springs.pop));
+        // It waits a moment for the messages above to make room.
+        scale = mix(0.5, 1, enter(t, from + 110, springs.pop));
         // Gone the instant the real message takes its place.
-        opacity = ramp(t, from, 120) * (t >= it.m.appearAt ? 0 : 1);
+        opacity = ramp(t, from + 110, 120) * (t >= it.m.appearAt ? 0 : 1);
         applyTypingDots(el, t);
       } else if (it.kind === 'intro') {
         // Rest in the middle of the empty thread; get pushed up once messages fill it.

@@ -69,7 +69,9 @@ function finishLines(
     const sungUntil = lastWord
       ? Math.max(lastWord.endMs, lastWord.startMs + 400)
       : l.startMs + estimateLineMs(tokenize(l.text).length);
-    let endMs = l.endMs ?? Math.min(next, brk, sungUntil);
+    // An empty timestamp says when a line ends, even if it is held much longer than usual.
+    const stop = !lastWord && brk < Infinity && brk <= next ? brk : Math.min(brk, sungUntil);
+    let endMs = l.endMs ?? Math.min(next, stop);
     // Two lines sharing a timestamp (or a break right on it): keep the line visible briefly.
     if (endMs <= l.startMs) endMs = l.startMs + 300;
     const words = l.words?.map((w, wi, ws) => ({
@@ -294,9 +296,20 @@ export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
     .replace(/\r\n|\r/g, '\n')
     .split(/\n\s*\n/);
   let skipped = 0;
-  for (const block of blocks) {
+  // Some files leave out the empty line between cues: every time line starts a new one, and the
+  // bare number above it is that cue's number.
+  const cues = blocks.flatMap((block) => {
     const rows = block.split('\n').map((r) => r.trim());
-    const ti = rows.findIndex((r) => r.includes('-->'));
+    const at = rows.flatMap((r, i) => (r.includes('-->') ? [i] : []));
+    if (!at.length) return [rows];
+    return at.map((from, k) => {
+      const to = at[k + 1];
+      if (to === undefined) return rows.slice(from);
+      return rows.slice(from, /^\d+$/.test(rows[to - 1]!) && to - 1 > from ? to - 1 : to);
+    });
+  });
+  for (const rows of cues) {
+    const ti = rows[0]!.includes('-->') ? 0 : -1;
     if (ti < 0) {
       if (rows.some((r) => r && !/^\d+$/.test(r) && !/^WEBVTT|^NOTE|^STYLE/.test(r))) skipped++;
       continue;
@@ -320,7 +333,7 @@ export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
     raw.length = MAX_LINES;
   }
   // Overlapping cues would put two lines on screen at once; trim each to the next start.
-  const sorted = raw.sort((x, y) => x.startMs - y.startMs);
+  const sorted = mergeSameTime(raw, warnings).sort((x, y) => x.startMs - y.startMs);
   let overlaps = 0;
   sorted.forEach((l, i) => {
     const next = sorted[i + 1];
@@ -438,7 +451,7 @@ function fmt(ms: number): string {
 
 /**
  * Write a document as LRC. With word timing it becomes enhanced LRC ("<mm:ss.xx>" before each
- * word). Silences longer than a second get an empty timestamp so line ends survive a round trip.
+ * word). A line whose end can't be guessed gets an empty timestamp there, so ends survive a round trip.
  */
 export function toLrc(
   doc: Pick<LyricsDocument, 'lines' | 'sync'>,
@@ -466,7 +479,15 @@ export function toLrc(
       : l.text;
     out.push(`[${fmt(l.startMs)}]${singer}${body}`);
     const next = doc.lines[i + 1];
-    if (!next || next.startMs - l.endMs >= 1000) out.push(`[${fmt(l.endMs)}]`);
+    const guess = words
+      ? l.endMs
+      : Math.min(next?.startMs ?? Infinity, l.startMs + estimateLineMs(tokenize(l.text).length));
+    if (
+      !next ||
+      next.startMs - l.endMs >= 1000 ||
+      (Math.abs(guess - l.endMs) > 50 && l.endMs <= next.startMs)
+    )
+      out.push(`[${fmt(l.endMs)}]`);
   });
   return out.join('\n') + '\n';
 }

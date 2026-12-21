@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { StoredLyricsSchema, type StoredLyrics } from '@shared/ipc';
+import { writeAtomic } from './write-file';
 
 /**
  * The user's own lyrics (imported files and timing-editor work), one JSON file per song in the
@@ -65,8 +66,6 @@ export class LyricsLibrary {
   private async write(entry: StoredLyrics): Promise<void> {
     await fs.mkdir(this.dir, { recursive: true });
     const file = this.fileFor(entry.doc.trackKey);
-    const tmp = `${file}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(entry), 'utf8');
-    await fs.rename(tmp, file);
+    await writeAtomic(file, JSON.stringify(entry));
   }
 }

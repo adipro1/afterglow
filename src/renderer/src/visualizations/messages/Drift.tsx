@@ -31,6 +31,10 @@ const KEEP = 6;
 const STEP = { z: 210, blur: 1.4, fade: 0.27 };
 /** Older lines start making room this long before the next one arrives. */
 const CLEAR_MS = 260;
+/** The typing dots wait this long, while the line before them moves out of the way. */
+const DOTS_MS = 190;
+/** The scene's perspective (drift.css), and where its vanishing point sits (share of height). */
+const VIEW = { depth: 1400, y: 0.35 };
 const BOKEH = 14;
 
 /** When a line starts to exist in the scene: a sent one is there from its first typed word. */
@@ -85,6 +89,12 @@ export function Drift({
     const gap = 3.6 * cqh;
     /** Bottom edge of the front line, below the middle of the scene. */
     const front = 21 * cqh;
+    /** Lines dissolve before they reach the top edge, however tall or deep they are. */
+    const horizon = (VIEW.y - 0.5) * 100 * cqh;
+    const nearTop = (y: number, z: number) => {
+      const seen = horizon + (y - horizon) * (VIEW.depth / (VIEW.depth - z));
+      return smoothstep(-47 * cqh, -37 * cqh, seen);
+    };
 
     // ── Front to back: how far up and how deep each line sits.
     let above = 0;
@@ -110,7 +120,10 @@ export function Drift({
           el,
           `translate3d(calc(${x.toFixed(2)}cqw - 50%), ${y.toFixed(1)}px, ${z.toFixed(1)}px) rotateY(${rotY.toFixed(2)}deg)`,
         );
-        setOpacity(el, ramp(t, claim, 180) * clamp(1.06 - depth * STEP.fade));
+        setOpacity(
+          el,
+          ramp(t, claim, 180) * clamp(1.06 - depth * STEP.fade) * (depth < 0.5 ? 1 : nearTop(y, z)),
+        );
         // Blur in half-pixel steps, and none near the front, so the GPU only re-blurs when a
         // line actually moves back a step.
         setSteppedBlur(el, Math.max(0, depth - 0.3) * STEP.blur);
@@ -119,7 +132,8 @@ export function Drift({
         applyReaction(el, m, t);
       }
       // Things further back shrink towards the middle, so they need wider spacing to stay apart.
-      above += (h + gap * (1 + 0.55 * depth)) * room + (typingH + gap) * dots;
+      // (Tall ones too: they lose more height than the gap.)
+      above += (h * (1 + 0.05 * depth) + gap * (1 + 0.55 * depth)) * room + (typingH + gap) * dots;
       depth += room;
     }
 
@@ -143,9 +157,9 @@ export function Drift({
       const w = m ? (sizes.current.get(m.id)?.w ?? 0) : 0;
       setTransform(
         dotsEl,
-        `translate3d(calc(${x.toFixed(2)}cqw - ${(w / 2).toFixed(1)}px), ${(front - typingH).toFixed(1)}px, 0) scale(${(0.5 + 0.5 * enter(t, at, springs.pop)).toFixed(3)})`,
+        `translate3d(calc(${x.toFixed(2)}cqw - ${(w / 2).toFixed(1)}px), ${(front - typingH).toFixed(1)}px, 0) scale(${(0.5 + 0.5 * enter(t, at + DOTS_MS, springs.pop)).toFixed(3)})`,
       );
-      setOpacity(dotsEl, m ? ramp(t, at, 120) * (1 - ramp(t, m.appearAt - 90, 90)) : 0);
+      setOpacity(dotsEl, m ? ramp(t, at + DOTS_MS, 120) * (1 - ramp(t, m.appearAt - 90, 90)) : 0);
       applyTypingDots(dotsEl, t);
     }
 

@@ -95,6 +95,14 @@ describe('timing never loses work', () => {
     ]);
   });
 
+  it('Backspace at the very start takes nothing back', () => {
+    editor.openWith({ lines: LINES });
+    editor.tap(1000);
+    editor.move(-1);
+    editor.back();
+    expect(useEditor.getState().draft!.lines[0]!.startMs).toBe(1000);
+  });
+
   it('ignores taps while another song plays', () => {
     editor.openWith({ lines: LINES });
     const src = runtime.source;

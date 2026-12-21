@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, type RefObject } from 'react';
 import { Artwork } from '@/design/Artwork';
 import { Icon } from '@/design/Icon';
 import {
@@ -53,6 +53,10 @@ const MONTHS = [
 /** When a card appears: a line you send is there from its first word, being written. */
 const claimAt = (m: PlannedMessage) => m.composeFrom ?? m.appearAt;
 
+/** "now", then how long ago in steps of five seconds (a ticking second would draw the eye). */
+const ageLabel = (ms: number) =>
+  ms < 5000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 5000) * 5}s ago` : '1m ago';
+
 /** How lit the screen is: it wakes on each arrival and fades back down, like a real phone. */
 function screenWake(plan: ConversationPlan, t: number): number {
   // Music starting wakes the phone too; it dozes off again if nothing arrives.
@@ -89,6 +93,7 @@ export function Lockscreen({
   }, [plan, structure.landed, structure.composeId]);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const whenRefs = useRef(new Map<string, HTMLElement>());
   const phoneRef = useRef<HTMLDivElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const wallRef = useRef<HTMLDivElement>(null);
@@ -121,6 +126,7 @@ export function Lockscreen({
       presence: arrive,
       occupies: (_, depth) => depth <= VISIBLE - 1,
     });
+    let cap = Infinity;
     cards.forEach((m, rank) => {
       const el = els.current.get(m.id);
       if (!el) return;
@@ -138,9 +144,16 @@ export function Lockscreen({
       // never covers the card beneath it (or the player above). Clip is in pre-scale pixels.
       const room = Math.max(0, (h + GAP) * s - GAP) / scale;
       const unfolding = rank === 0 && h > 0;
+      // A piled card shows no more than the cards in front of it cover, or a tall one would stick
+      // out above them.
+      if (piled > 0 && rank > 0) cap = Math.min(cap, height(cards[rank - 1]!));
       const clip = unfolding
         ? revealClip({ w: 0, h }, { w: 0, h: room }, { anchor: 'top', radius: '6cqw' })
-        : '';
+        : revealClip(
+            { w: 0, h },
+            { w: 0, h: mix(h, Math.min(h, cap), tuck) },
+            { anchor: 'bottom', radius: '6cqw' },
+          );
       setStyle(el, 'clipPath', clip);
       // While half-unfolded it is still faint, so cut-off text never reads as a glitch.
       const shownFrac = unfolding ? Math.min(1, room / h) : 1;
@@ -150,6 +163,7 @@ export function Lockscreen({
       setStyle(el, '--ink', (older * (1 - smoothstep(0.1, 0.6, piled))).toFixed(2));
       setStyle(el, 'opacity', (opacity * smoothstep(0.15, 0.8, shownFrac)).toFixed(3));
       if (m.side === 'out') setData(el, 'sent', t >= m.appearAt ? '1' : '0');
+      else setText(whenRefs.current.get(m.id) ?? null, ageLabel(t - m.appearAt));
       setStyle(el, 'visibility', opacity < 0.002 ? 'hidden' : 'visible');
       setStyle(el, 'zIndex', String(100 - rank));
       // Piled cards dim slightly, like the real stack.
@@ -175,7 +189,8 @@ export function Lockscreen({
       phoneRef.current,
       transform({
         x: b.x,
-        y: `${(-6.6 * close).toFixed(3)}%`,
+        // The top edge stays in the frame, also when the camera moves closer.
+        y: `${((2.5 * lift - 4.6) * close).toFixed(3)}%`,
         rotateZ: b.rot,
         scale: mix(0.86, 1, close) + 0.05 * lift * close,
       }),
@@ -228,7 +243,7 @@ export function Lockscreen({
               </div>
               <div className="lock-list" ref={listRef}>
                 {cards.map((m) => (
-                  <NotificationCard key={m.id} m={m} contact={contact} />
+                  <NotificationCard key={m.id} m={m} contact={contact} whenRefs={whenRefs} />
                 ))}
               </div>
               <div className="phone__home" aria-hidden />
@@ -242,7 +257,15 @@ export function Lockscreen({
   );
 }
 
-function NotificationCard({ m, contact }: { m: PlannedMessage; contact: string }) {
+function NotificationCard({
+  m,
+  contact,
+  whenRefs,
+}: {
+  m: PlannedMessage;
+  contact: string;
+  whenRefs: RefObject<Map<string, HTMLElement>>;
+}) {
   const out = m.side === 'out';
   return (
     <div className={`lock-card ${out ? 'is-out' : ''}`} data-card={m.id}>
@@ -258,7 +281,13 @@ function NotificationCard({ m, contact }: { m: PlannedMessage; contact: string }
               <span className="lock-card__sent">Delivered</span>
             </span>
           ) : (
-            <span className="lock-card__when">now</span>
+            <span
+              className="lock-card__when tabular"
+              ref={(el) => {
+                if (el) whenRefs.current.set(m.id, el);
+                return () => void whenRefs.current.delete(m.id);
+              }}
+            />
           )}
         </div>
         <div className="lock-card__text" dir="auto">

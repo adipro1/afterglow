@@ -15,7 +15,10 @@ import { useDirector } from './store';
 
 const catalog = registry.map((e) => e.meta);
 
+let later: ReturnType<typeof setTimeout> | undefined;
+
 function replan() {
+  clearTimeout(later);
   const { lyrics, track } = usePlayback.getState();
   const d = useDirector.getState();
   if (!lyrics || !track || lyrics.sync === 'none' || !lyrics.lines.length) {
@@ -67,7 +70,14 @@ export function startDirector(): void {
     }
     if (s.lyrics !== prev.lyrics && Object.keys(useDirector.getState().excluded).length)
       useDirector.setState({ excluded: {} });
-    if (s.lyrics !== prev.lyrics || s.track !== prev.track) replan();
+    if (s.track !== prev.track) replan();
+    else if (s.lyrics !== prev.lyrics) {
+      // While tapping, the lyrics change with every tap: analyse once the hands rest.
+      if (useEditor.getState().open) {
+        clearTimeout(later);
+        later = setTimeout(replan, 350);
+      } else replan();
+    }
   });
   useDirector.subscribe((s, prev) => {
     if (

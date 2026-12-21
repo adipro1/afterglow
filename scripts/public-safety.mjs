@@ -30,8 +30,11 @@ export const FORBIDDEN_PATHS = [
   { re: /(^|\/)id_(rsa|ed25519|ecdsa|dsa)$/i, why: 'SSH private key' },
   { re: /(^|\/)\.claude\/settings\.local\.json$/i, why: 'local Claude settings' },
   { re: /(^|\/)\.public-safety\.local$/i, why: 'personal word list' },
-  { re: /\.(mp3|wav|flac|m4a|aac|ogg|opus|wma|mp4|mov|mkv|webm|avi)$/i, why: 'audio/video media' },
-  { re: /\.(lrc|srt|ttml|vtt)$/i, why: 'lyric/subtitle file', unless: /(^|\/)demo-songs\// },
+  {
+    re: /\.(mp3|wav|flac|m4a|aac|ogg|oga|opus|wma|mp4|mov|mkv|webm|avi)$/i,
+    why: 'audio/video media',
+  },
+  { re: /\.(lrc|elrc|srt|ttml|vtt)$/i, why: 'lyric/subtitle file', unless: /(^|\/)demo-songs\// },
 ];
 
 /** Content that looks like a credential. */
@@ -171,13 +174,34 @@ export function badCommitEmails(log) {
   return found;
 }
 
-function historyEmails() {
+/** What a commit says (its message and the names on it) is published too. */
+export function scanCommitText(log, personalWords = []) {
+  return log
+    .split('\u0001')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .flatMap((entry) => {
+      const cut = entry.indexOf('\n');
+      const sha = cut < 0 ? entry : entry.slice(0, cut);
+      return scanFile(`(commit ${sha})`, cut < 0 ? '' : entry.slice(cut + 1), personalWords);
+    });
+}
+
+function historyRange() {
   const range = ['--all'];
   if (spawnSync('git', ['cat-file', '-e', `${EMAIL_BASELINE}^{commit}`]).status === 0)
     range.push(`^${EMAIL_BASELINE}`);
   // On a pull request CI checks out a temporary merge commit GitHub makes itself; it is never kept.
   if (process.env.GITHUB_EVENT_NAME === 'pull_request') range.push('--no-merges');
-  return badCommitEmails(git(['log', '--format=%h%x09%ae%x09%ce', ...range]).toString('utf8'));
+  return range;
+}
+
+function historyCommits(words) {
+  const log = (format) => git(['log', `--format=${format}`, ...historyRange()]).toString('utf8');
+  return [
+    ...badCommitEmails(log('%h%x09%ae%x09%ce')),
+    ...scanCommitText(log('%x01%h%n%an%n%cn%n%B'), words),
+  ];
 }
 
 function checkAuthorEmail() {
@@ -214,7 +238,7 @@ function main() {
   const problems = args.has('--staged')
     ? checkAuthorEmail()
     : args.has('--history')
-      ? historyEmails()
+      ? historyCommits(words)
       : [];
   let files = 0;
   for (const [p, buf] of source) {

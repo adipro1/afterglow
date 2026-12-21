@@ -157,29 +157,176 @@ test.describe('Reduced motion', () => {
   });
   test.afterAll(async () => app?.close());
 
-  test('lines are simply there: no travel, no drifting camera', async () => {
-    for (const [scene, variation] of scenes) {
+  /** Every pose of the scene's camera and lines over two seconds of real playback. */
+  const poses = () =>
+    page.evaluate(async () => {
+      window.__afterglowTest!.freezeAt(13_600);
+      window.__afterglowTest!.play();
+      const camera = new Set<string>();
+      const lines = new Map<Element, Set<string>>();
+      const until = performance.now() + 2200;
+      while (performance.now() < until) {
+        await new Promise((r) => requestAnimationFrame(r));
+        const layer = document.querySelector('.scene-layer[data-phase="live"]')!;
+        const rig = layer.querySelector<HTMLElement>('[class*="__rig"], [class*="__space"]');
+        if (rig) camera.add(rig.style.transform);
+        for (const el of layer.querySelectorAll<HTMLElement>('.thread-item--msg, .pl')) {
+          if (!lines.has(el)) lines.set(el, new Set());
+          lines.get(el)!.add(el.style.transform);
+        }
+      }
+      return { camera: camera.size, line: Math.max(0, ...[...lines.values()].map((x) => x.size)) };
+    });
+
+  for (const [scene, variation] of scenes) {
+    test(`${scene}/${variation}: nothing travels or drifts (and it does without the setting)`, async () => {
       await selectScene(page, scene, variation);
-      await freezeAt(page, 21_000);
-      const poses = () =>
-        page.evaluate(() =>
-          [...document.querySelectorAll('.scene-layer[data-phase="live"] *')].map(
-            (el) => (el as HTMLElement).style?.transform ?? '',
-          ),
-        );
-      // The clock is held but ambient motion would still run if it were not switched off.
-      const a = await poses();
-      await page.waitForTimeout(700);
-      expect(await poses(), `${scene}/${variation}`).toEqual(a);
-    }
+      const still = await poses();
+      expect(still.camera).toBeLessThanOrEqual(1);
+      expect(still.line).toBeLessThanOrEqual(6); // steps, not a journey
+      // The same measurement must see motion when motion is on, or it proves nothing.
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.waitForTimeout(300);
+      const moving = await poses();
+      if (scene === 'messages') expect(moving.camera).toBeGreaterThan(20);
+      if (variation === 'thread' || variation === 'window') expect(moving.line).toBeGreaterThan(12);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+    });
+  }
+});
+
+test.describe('Changing scenes and songs', () => {
+  test.beforeAll(async () => {
+    ({ app, page } = await launch());
   });
+  test.afterAll(async () => app?.close());
+
+  test('switching quickly never flashes to black', async () => {
+    await selectScene(page, 'messages', 'thread');
+    await freezeAt(page, 21_000);
+    const darkest = await page.evaluate(async () => {
+      const pick = window.__afterglowTest!.selectScene;
+      let low = 9;
+      pick('messages', 'drift');
+      const t0 = performance.now();
+      let second = false;
+      while (performance.now() - t0 < 1500) {
+        await new Promise((r) => requestAnimationFrame(r));
+        if (!second && performance.now() - t0 > 200) {
+          second = true;
+          pick('messages', 'lockscreen');
+        }
+        const lit = [...document.querySelectorAll('.scene-layer')].reduce(
+          (sum, el) => sum + Number(getComputedStyle(el).opacity),
+          0,
+        );
+        low = Math.min(low, lit);
+      }
+      return low;
+    });
+    expect(darkest).toBeGreaterThan(0.12);
+    await expect(page.locator('.scene-layer')).toHaveCount(1);
+  });
+
+  test('a song on its way out keeps its own colours', async () => {
+    await selectScene(page, 'messages', 'thread');
+    await freezeAt(page, 36_200);
+    const tint = (phase: string) =>
+      page.evaluate((p) => {
+        const el = document.querySelector(`.scene-layer[data-phase="${p}"]`);
+        return el && getComputedStyle(el).getPropertyValue('--tint-2');
+      }, phase);
+    const before = await tint('live');
+    await page.evaluate(() => window.__afterglowTest!.selectTrack(1));
+    await page.waitForTimeout(120);
+    expect(await tint('exit')).toBe(before);
+    await page.waitForTimeout(1300);
+    expect(await tint('live')).not.toBe(before);
+    await page.evaluate(() => window.__afterglowTest!.selectTrack(0));
+    await page.waitForTimeout(1300);
+  });
+
+  test('Ctrl+R does not reload the app', async () => {
+    await page.evaluate(() => ((window as unknown as { stays: boolean }).stays = true));
+    await app.evaluate(({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0]!.webContents;
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'R', modifiers: ['control'] });
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'R', modifiers: ['control'] });
+    });
+    await page.waitForTimeout(800);
+    expect(await page.evaluate(() => 'stays' in window)).toBe(true);
+    expect(await app.evaluate(({ Menu }) => Menu.getApplicationMenu())).toBeNull();
+  });
+
+  test('the page can only reach the app’s own files', async () => {
+    expect(page.url()).toMatch(/^app:\/\/afterglow\//);
+    const reach = (u: string) =>
+      page.evaluate(
+        (url) =>
+          fetch(url).then(
+            (r) => r.status,
+            () => 'blocked',
+          ),
+        u,
+      );
+    expect(await reach('app://afterglow/index.html')).toBe(200);
+    expect(await reach('app://afterglow/..%2Fmain%2Findex.js')).not.toBe(200);
+    expect(await reach('file:///C:/Windows/win.ini')).toBe('blocked');
+  });
+
+  test('the shortcuts list keeps keys away from the timing editor behind it', async () => {
+    await page.keyboard.press('t');
+    const count = page.getByTestId('timed-count');
+    const before = await count.textContent();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Shift+?');
+    await page.keyboard.press('Backspace');
+    await expect(count).toHaveText(before!);
+    await page.screenshot({ path: join(shots, 'shortcuts-over-editor.png') });
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('shortcuts')).toHaveCount(0);
+    await expect(page.getByTestId('timing-editor')).toBeVisible();
+    await page.keyboard.press('Backspace'); // and now it reaches the editor again
+    await expect(count).not.toHaveText(before!);
+  });
+});
+
+/** A WAV that differs only at its start and ends in two seconds of silence. */
+function song(hz: number): Buffer {
+  const rate = 8000;
+  const n = rate * 6;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write('WAVEfmt ', 8);
+  [16, 0x10001, rate, rate * 2, 0x100002].forEach((v, i) => b.writeUInt32LE(v, 16 + i * 4));
+  b.write('data', 36);
+  b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < rate * 4; i++)
+    b.writeInt16LE(Math.round(Math.sin((i / rate) * 2 * Math.PI * hz) * 500), 44 + i * 2);
+  return b;
+}
+
+test('two songs of the same length with silent endings stay two songs', async () => {
+  ({ app, page } = await launch());
+  const f = (name: string, hz: number) => ({ name, mimeType: 'audio/wav', buffer: song(hz) });
+  await page
+    .getByTestId('audio-file-input')
+    .setInputFiles([f('First Song.wav', 220), f('Second Song.wav', 330)]);
+  await expect(page.getByTestId('track-title')).toHaveText('First Song');
+  expect((await importLyrics('[00:01.00]Only for the first')).ok).toBe(true);
+  await page.keyboard.press('n');
+  await expect(page.getByTestId('track-title')).toHaveText('Second Song');
+  expect((await page.evaluate(() => window.__afterglowTest!.lyrics())).lines).toBe(0);
+  await app.close();
 });
 
 test('imported lyrics are still there after a restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'afterglow-e2e-'));
   ({ app, page } = await launch(undefined, dir));
   const r = await importLyrics('[00:05.00]Kept on this computer\n[00:09.00]And found again');
-  expect(r.ok).toBe(true);
+  expect(r.ok, r.message).toBe(true);
   await app.close();
   ({ app, page } = await launch(undefined, dir));
   await expect

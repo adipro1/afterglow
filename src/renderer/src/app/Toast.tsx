@@ -12,7 +12,9 @@ export function Toast() {
   const current = useToast((s) => s.queue[0]);
   const waiting = useToast((s) => Math.max(0, s.queue.length - 1));
   const [leaving, setLeaving] = useState(-1);
-  const [hover, setHover] = useState(false);
+  /** The message being pointed at or focused: it waits. */
+  const [held, setHeld] = useState(-1);
+  const hover = held === current?.id;
 
   useEffect(() => {
     if (!current || hover) return;
@@ -32,8 +34,10 @@ export function Toast() {
       role="status"
       aria-live="polite"
       data-testid="toast"
-      onPointerEnter={() => setHover(true)}
-      onPointerLeave={() => setHover(false)}
+      onPointerEnter={() => setHeld(current?.id ?? -1)}
+      onPointerLeave={() => setHeld(-1)}
+      onFocus={() => setHeld(current?.id ?? -1)}
+      onBlur={() => setHeld(-1)}
     >
       <span className="toast__dot" />
       <div>

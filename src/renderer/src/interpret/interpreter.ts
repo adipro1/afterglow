@@ -237,6 +237,7 @@ export const localInterpreter: Interpreter = {
         });
       });
       const focusWords = [...score.entries()]
+        .filter(([, n]) => n >= 2)
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, 3)
         .map(([t]) => original.get(t) ?? t);

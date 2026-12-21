@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LyricsDocument, TrackRef } from '@shared/lyrics';
 import type { InterpretationPlan } from '@shared/interpretation';
-import { seedFor } from '@/design/palette';
+import { seedFor, type ArtPalette } from '@/design/palette';
+import { usePalette } from '@/design/usePalette';
 import { useReducedMotion } from '@/design/useReducedMotion';
 import { useDirector } from '@/director/store';
 import {
@@ -22,12 +23,18 @@ interface Frozen {
   lyrics: LyricsDocument | null;
   track: TrackRef | null;
   interpretation: InterpretationPlan | null;
+  palette: ArtPalette;
   at: number;
 }
 
 /** A scene that crashed: show the plain one instead, and say so. */
 function sceneFailed(name: string, error: unknown) {
   console.error(`[stage] ${name} stopped working`, error);
+  if (useScene.getState().sceneId === 'prelude') {
+    // Nothing plainer to fall back to: at least say so. Picking a scene or song tries again.
+    toast(`${name} stopped working. Press S for another scene.`, 'error');
+    return;
+  }
   toast(`${name} stopped working. Showing Prelude instead.`, 'warning');
   useDirector.getState().setMode('manual');
   useScene.getState().select('prelude');
@@ -65,6 +72,7 @@ export function Stage() {
   const track = usePlayback((s) => s.track);
   const discontinuity = usePlayback((s) => s.discontinuity);
   const interpretation = useDirector((s) => s.interpretation);
+  const palette = usePalette(track);
   const reducedMotion = useReducedMotion();
   // Read through a ref so the hand-off helper below stays stable across renders.
   const reducedRef = useRef(reducedMotion);
@@ -83,12 +91,14 @@ export function Stage() {
     lyrics: LyricsDocument | null;
     track: TrackRef | null;
     interpretation: InterpretationPlan | null;
+    palette: ArtPalette;
   }>({
     key: null,
     at: 0,
     lyrics: null,
     track: null,
     interpretation: null,
+    palette,
   });
   useTicker(() => {
     const s = usePlayback.getState();
@@ -105,18 +115,21 @@ export function Stage() {
     const id: SceneTransitionId = reducedRef.current ? 'fade' : transition;
     const key = nextKey(mod.meta.id, v);
     const retiring: string[] = [];
-    setLayers((prev) => [
-      // Layers already on their way out finish their own exit undisturbed.
-      // (only the newest of them, so quick switching never piles scenes up).
-      ...prev
-        .filter((l, i) => l.phase !== 'exit' || i === prev.length - 1)
-        .map((l) => {
-          if (l.phase === 'exit') return l;
-          retiring.push(l.key);
-          return { ...l, phase: 'exit' as const, transition: id, frozen: l.frozen ?? frozen };
-        }),
-      { key, mod, variation: v, phase: 'enter', transition: id },
-    ]);
+    setLayers((prev) => {
+      // A layer already on its way out finishes its own exit undisturbed — but only the newest
+      // one, so quick switching never piles scenes up.
+      const leaving = prev.findLastIndex((l) => l.phase === 'exit');
+      return [
+        ...prev
+          .filter((l, i) => l.phase !== 'exit' || i === leaving)
+          .map((l) => {
+            if (l.phase === 'exit') return l;
+            retiring.push(l.key);
+            return { ...l, phase: 'exit' as const, transition: id, frozen: l.frozen ?? frozen };
+          }),
+        { key, mod, variation: v, phase: 'enter', transition: id },
+      ];
+    });
     requestAnimationFrame(() =>
       requestAnimationFrame(() =>
         setLayers((prev) => prev.map((l) => (l.key === key ? { ...l, phase: 'live' } : l))),
@@ -159,9 +172,10 @@ export function Stage() {
       lyrics: prev.lyrics,
       track: prev.track,
       interpretation: prev.interpretation,
+      palette: prev.palette,
       at: prev.at,
     };
-    last.current = { key, at: 0, lyrics, track, interpretation };
+    last.current = { key, at: 0, lyrics, track, interpretation, palette };
     if (prev.key === null || reducedMotion) return;
     setLayers((ls) => {
       const live = ls.find((l) => l.phase !== 'exit');
@@ -182,8 +196,9 @@ export function Stage() {
     if ((track?.key ?? null) === last.current.key) {
       last.current.lyrics = lyrics;
       last.current.interpretation = interpretation;
+      last.current.palette = palette;
     }
-  }, [track, lyrics, interpretation]);
+  }, [track, lyrics, interpretation, palette]);
 
   // The scene name appears briefly after a switch, then gets out of the way.
   useEffect(() => {
@@ -209,14 +224,26 @@ export function Stage() {
           discontinuity,
         };
         const { Scene } = l.mod;
+        // Each layer wears its own song's colours, so a song on its way out keeps them.
+        const tint = f ? f.palette : palette;
         return (
           <div
             key={l.key}
             className="scene-layer"
             data-phase={l.phase}
-            style={layerStyle(sceneTransitions[l.transition], l.phase)}
+            style={{
+              ...layerStyle(sceneTransitions[l.transition], l.phase),
+              ['--tint-1' as string]: tint.tint1,
+              ['--tint-2' as string]: tint.tint2,
+            }}
           >
-            <SceneBoundary onError={(e) => sceneFailed(l.mod.meta.name, e)}>
+            <SceneBoundary
+              onError={(e) => {
+                // A layer on its way out just disappears; the scene that replaces it is fine.
+                if (l.phase === 'exit') console.error('[stage] an outgoing scene failed', e);
+                else sceneFailed(l.mod.meta.name, e);
+              }}
+            >
               <Scene {...props} />
             </SceneBoundary>
           </div>

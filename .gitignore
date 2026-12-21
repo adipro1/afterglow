@@ -29,6 +29,12 @@ user-data/
 *.flac
 *.wav
 *.m4a
+*.aac
+*.ogg
+*.oga
+*.opus
+*.elrc
+*.vtt
 
 # OS
 Thumbs.db

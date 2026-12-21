@@ -183,6 +183,7 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
   }
 
   seek(ms: number): void {
+    if (this.probing) return; // its length is still being found, by seeking
     const max = this.track?.durationMs ?? 0;
     this.media.currentTime = Math.max(0, Math.min(ms, max)) / 1000;
     this.publish(true);
@@ -241,7 +242,8 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
     this.broken.add(this.index);
     this.probing = false;
     const name = this.files[this.index]!.name;
-    const next = this.nextPlayable(this.index + 1, 1, true);
+    // While playing, the end of the queue is the end: a broken last file doesn't start it over.
+    const next = this.nextPlayable(this.index + 1, 1, !this.settled);
     if (next >= 0) {
       this.onSkipped(name);
       this.load(next);
@@ -252,7 +254,12 @@ export class LocalFilePlaybackSource implements ControllablePlaybackSource {
     if (!this.settled) {
       this.settled = true;
       this.rejectReady(new Error(`"${name}" can't be played.`));
-    } else this.onSkipped(name);
+      return;
+    }
+    this.onSkipped(name);
+    // Stay, paused, on the last song that does work.
+    const back = this.nextPlayable(this.index - 1, -1, false);
+    if (back >= 0) this.load(back);
   }
 
   /** The next file (in direction `dir`) that isn't known to be broken, or -1. */

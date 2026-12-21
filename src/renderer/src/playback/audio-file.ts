@@ -6,17 +6,88 @@ import { localTrackKey, type LocalAudioFile } from './local-file-source';
  * so its lyrics stay attached. Everything is read in this window; nothing is sent anywhere.
  */
 
-/** Tags live at the start of a file (and in the last 128 bytes of old MP3s): hash between them. */
-const TAIL_BYTES = 256 * 1024;
-const ID3V1_BYTES = 128;
+const SLICE = 64 * 1024;
 
+const bytesAt = async (file: File, from: number, n: number) =>
+  new Uint8Array(await file.slice(from, from + n).arrayBuffer());
+const ascii = (b: Uint8Array, at: number, n: number) =>
+  String.fromCharCode(...b.subarray(at, at + n));
+const u32 = (b: Uint8Array, at: number, little = false) =>
+  b.length < at + 4 ? 0 : new DataView(b.buffer, b.byteOffset).getUint32(at, little);
+
+/** Where the sound itself sits in the file, leaving out titles, covers and other notes. */
+export async function soundRange(file: File): Promise<[number, number]> {
+  let start = 0;
+  let end = file.size;
+  let head = await bytesAt(file, 0, 16);
+  if (ascii(head, 0, 3) === 'ID3') {
+    const size = [6, 7, 8, 9].reduce((n, i) => n * 128 + (head[i]! & 127), 0);
+    start = 10 + size + (head[5]! & 0x10 ? 10 : 0);
+    head = await bytesAt(file, start, 16);
+  }
+  if (ascii(head, 0, 4) === 'fLaC') {
+    let at = start + 4;
+    for (let i = 0; i < 128; i++) {
+      const h = await bytesAt(file, at, 4);
+      if (h.length < 4) break;
+      at += 4 + (h[1]! << 16) + (h[2]! << 8) + h[3]!;
+      if (h[0]! & 0x80) break;
+    }
+    start = at;
+  } else if (ascii(head, 0, 4) === 'RIFF' && ascii(head, 8, 4) === 'WAVE') {
+    let at = start + 12;
+    for (let i = 0; i < 128 && at < file.size; i++) {
+      const h = await bytesAt(file, at, 8);
+      const size = u32(h, 4, true);
+      if (ascii(h, 0, 4) === 'data') return [at + 8, Math.min(file.size, at + 8 + size)];
+      at += 8 + size + (size % 2);
+    }
+  } else if (ascii(head, 4, 4) === 'ftyp') {
+    let at = start;
+    let best: [number, number] | null = null;
+    for (let i = 0; i < 256 && at < file.size; i++) {
+      const h = await bytesAt(file, at, 16);
+      let size = u32(h, 0);
+      let body = 8;
+      if (size === 1) {
+        size = u32(h, 8) * 2 ** 32 + u32(h, 12);
+        body = 16;
+      } else if (size === 0) size = file.size - at;
+      if (size < body) break;
+      if (ascii(h, 4, 4) === 'mdat' && (!best || size > best[1] - best[0]))
+        best = [at + body, Math.min(file.size, at + size)];
+      at += size;
+    }
+    if (best) return best;
+  }
+  if (ascii(await bytesAt(file, end - 128, 3), 0, 3) === 'TAG') end -= 128;
+  const ape = await bytesAt(file, end - 32, 32);
+  if (ascii(ape, 0, 8) === 'APETAGEX')
+    end -= u32(ape, 12, true) + (u32(ape, 20, true) & 0x80000000 ? 32 : 0);
+  return start < end ? [start, end] : [0, file.size];
+}
+
+/**
+ * Several samples spread over the whole song, plus its exact length. (The end alone is not
+ * enough: many songs end in the same digital silence.)
+ */
 async function fingerprint(file: File): Promise<string | null> {
   try {
-    const end = Math.max(0, file.size - ID3V1_BYTES);
-    const bytes = await file.slice(Math.max(0, end - TAIL_BYTES), end).arrayBuffer();
-    if (bytes.byteLength < 1024) return null;
+    const [start, end] = await soundRange(file);
+    const length = end - start;
+    if (length < 1024) return null;
+    const parts: (ArrayBuffer | Uint8Array<ArrayBuffer>)[] = [
+      new TextEncoder().encode(`${length};`),
+    ];
+    if (length <= SLICE * 5) parts.push(await file.slice(start, end).arrayBuffer());
+    else
+      for (let i = 0; i < 5; i++) {
+        const at = start + Math.floor(((length - SLICE) * i) / 4);
+        parts.push(await file.slice(at, at + SLICE).arrayBuffer());
+      }
+    const bytes = await new Blob(parts).arrayBuffer();
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    return `audio:${[...hash.subarray(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+    return `sound:${[...hash.subarray(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
   } catch {
     return null;
   }

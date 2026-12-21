@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import { describeAudioFile, soundRange } from '@/playback/audio-file';
+
+/** Files made of numbers, not music: only their structure matters here. */
+const noise = (n: number, seed: number) => {
+  let x = seed;
+  return Uint8Array.from({ length: n }, () => (x = (x * 1103515245 + 12345) & 0x7fffffff) >> 16);
+};
+const text = (s: string) => new TextEncoder().encode(s);
+const num = (v: number, little = false) => {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, v, little);
+  return b;
+};
+const join = (...p: Uint8Array[]) => Uint8Array.from(p.flatMap((x) => [...x]));
+const file = (name: string, ...p: Uint8Array[]) => new File([join(...p)], name);
+const keyOf = async (f: File) => (await describeAudioFile(f)).key;
+
+const wav = (sound: Uint8Array, ...extra: Uint8Array[]) => [
+  text('RIFF'),
+  num(36 + sound.length, true),
+  text('WAVEfmt '),
+  num(16, true),
+  new Uint8Array(16),
+  ...extra,
+  text('data'),
+  num(sound.length, true),
+  sound,
+];
+const id3v2 = (n: number) =>
+  join(text('ID3'), Uint8Array.of(4, 0, 0, 0, 0, n >> 7, n & 127), new Uint8Array(n));
+const id3v1 = join(text('TAG'), new Uint8Array(125).fill(65));
+const flac = (tag: Uint8Array, sound: Uint8Array) => [
+  text('fLaC'),
+  Uint8Array.of(0, 0, 0, 34),
+  new Uint8Array(34),
+  Uint8Array.of(0x84, 0, tag.length >> 8, tag.length & 255),
+  tag,
+  sound,
+];
+const m4a = (tags: Uint8Array, sound: Uint8Array) => [
+  num(16),
+  text('ftypM4A '),
+  num(0),
+  num(8 + tags.length),
+  text('moov'),
+  tags,
+  num(8 + sound.length),
+  text('mdat'),
+  sound,
+];
+
+describe('song identity', () => {
+  it('tells apart songs that end in the same silence', async () => {
+    const silence = new Uint8Array(600_000);
+    const a = await keyOf(file('a.wav', ...wav(join(noise(300_000, 1), silence))));
+    const b = await keyOf(file('b.wav', ...wav(join(noise(300_000, 2), silence))));
+    expect(a).toMatch(/^sound:/);
+    expect(a).not.toBe(b);
+  });
+
+  it('tells apart songs that differ only in length', async () => {
+    const s = new Uint8Array(500_000);
+    expect(await keyOf(file('a.wav', ...wav(s)))).not.toBe(
+      await keyOf(file('b.wav', ...wav(s.subarray(0, 499_000)))),
+    );
+  });
+
+  it('stays the same when a file is renamed or its tags are edited', async () => {
+    const s = noise(400_000, 7);
+    const same = async (...files: File[]) =>
+      expect(new Set(await Promise.all(files.map(keyOf))).size).toBe(1);
+    await same(
+      file('a.mp3', s),
+      file('renamed.mp3', s),
+      file('a.mp3', s, id3v1),
+      file('a.mp3', id3v2(3000), s, id3v1),
+    );
+    await same(file('a.flac', ...flac(text('x'), s)), file('a.flac', ...flac(text('longer'), s)));
+    await same(file('a.m4a', ...m4a(text('x'), s)), file('a.m4a', ...m4a(text('longer!'), s)));
+    const list = join(text('LIST'), num(4, true), text('INFO'));
+    await same(file('a.wav', ...wav(s)), file('a.wav', ...wav(s, list)));
+  });
+
+  it('copes with cut-off and misleading files', async () => {
+    for (const bad of [
+      new Uint8Array(0),
+      text('RIFF'),
+      join(text('fLaC'), new Uint8Array(3)),
+      join(num(4), text('ftyp'), new Uint8Array(4000)),
+      join(text('ID3'), Uint8Array.of(4, 0, 0, 127, 127, 127, 127), new Uint8Array(4000)),
+    ]) {
+      const [from, to] = await soundRange(file('x', bad));
+      expect(from).toBeLessThanOrEqual(to);
+      expect(await keyOf(file('x.mp3', bad))).toBeTruthy();
+    }
+  });
+});

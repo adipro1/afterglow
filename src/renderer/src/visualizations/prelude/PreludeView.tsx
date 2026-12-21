@@ -18,6 +18,7 @@ import {
   setTransform,
   springs,
   transform,
+  useClientSize,
   useMeasure,
   useTicker,
 } from '@/engine';
@@ -45,8 +46,11 @@ interface Slot {
   opacity: number;
 }
 
+/** How large a waiting line is set, compared with its own full size… */
 const NEAR = 0.42;
-const FAR = 0.34;
+/** …and compared with the line being sung: always clearly smaller, never tiny. */
+const NEAR_LIMITS = [0.36, 0.55] as const;
+const MIN_NEAR_PX = 13;
 /** Lines start moving up this long before the first word, so it is sung in place. */
 const LEAD_MS = 160;
 /** A gap counts as an instrumental break once this long after a line ends… */
@@ -88,6 +92,12 @@ export function PreludeView({
 
   const entries = useMemo(() => visibleEntries(lyrics, track, anchor), [lyrics, track, anchor]);
   const { sizes, els } = useMeasure(linesRef, 'line', [entries]);
+  const area = useClientSize(linesRef);
+  const sizeAt = useMemo(() => {
+    const all = (lyrics?.lines ?? []).map((l) => fitSize(l.text));
+    const title = fitSize(track?.title ?? '');
+    return (i: number) => all[i] ?? title;
+  }, [lyrics, track]);
 
   useTicker(() => {
     const t = getTime();
@@ -102,9 +112,16 @@ export function PreludeView({
     const lines = lyrics?.lines ?? [];
     const k = at < 0 ? 1 : enter(t, starts[at]!, springs.glide);
     const height = (i: number) => sizes.current.get(i < 0 ? 'title' : (lines[i]?.id ?? ''))?.h ?? 0;
-    const unit = (linesRef.current?.clientWidth ?? 800) * 0.034;
-    const before = layout(at - 1, height, unit);
-    const now = layout(at, height, unit);
+    const width = area.current.w || 800;
+    const unit = width * 0.034;
+    const near = (i: number, current: number) => {
+      const own = sizeAt(i);
+      const cur = sizeAt(current);
+      const size = clamp(own * NEAR, cur * NEAR_LIMITS[0], cur * NEAR_LIMITS[1]);
+      return Math.min(1, Math.max(size, (MIN_NEAR_PX / width) * 100) / own);
+    };
+    const before = layout(at - 1, height, near, unit);
+    const now = layout(at, height, near, unit);
 
     // Dim only in real instrumental breaks — not in the half-second breaths between lines.
     const pos = locate({ lines }, t);
@@ -242,16 +259,22 @@ function visibleEntries(
 }
 
 /** Where every line sits while line `at` is the current one, from the lines' real heights. */
-function layout(at: number, h: (i: number) => number, unit: number): (i: number) => Slot {
+function layout(
+  at: number,
+  h: (i: number) => number,
+  near: (i: number, current: number) => number,
+  unit: number,
+): (i: number) => Slot {
   const h0 = h(at);
-  const prevTop = -h0 / 2 - unit - h(at - 1) * NEAR;
+  const prevTop = -h0 / 2 - unit - h(at - 1) * near(at - 1, at);
   const nextTop = h0 / 2 + unit;
   return (i) => {
     const d = i - at;
     if (d === 0) return { y: -h0 / 2, scale: 1, opacity: 1 };
-    if (d === -1) return { y: prevTop, scale: NEAR, opacity: 0.4 };
-    if (d === 1) return { y: nextTop, scale: NEAR, opacity: 0.48 };
-    if (d < 0) return { y: prevTop - unit - h(i) * FAR, scale: FAR, opacity: 0 };
-    return { y: nextTop + h(at + 1) * NEAR + unit, scale: FAR, opacity: 0 };
+    if (d === -1) return { y: prevTop, scale: near(i, at), opacity: 0.4 };
+    if (d === 1) return { y: nextTop, scale: near(i, at), opacity: 0.48 };
+    const far = near(i, at) * 0.8;
+    if (d < 0) return { y: prevTop - unit - h(i) * far, scale: far, opacity: 0 };
+    return { y: nextTop + h(at + 1) * near(at + 1, at) + unit, scale: far, opacity: 0 };
   };
 }

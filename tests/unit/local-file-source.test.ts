@@ -110,6 +110,33 @@ describe('local audio files', () => {
     expect(media.src).toBe('blob:a');
   });
 
+  it('a broken last file ends the queue instead of starting it over', () => {
+    const { media, src, skipped } = setup([
+      { name: 'a.mp3', size: 1, url: 'blob:a' },
+      { name: 'b.mp3', size: 2, url: 'blob:b' },
+      { name: 'bad.mp3', size: 3, url: 'blob:c' },
+    ]);
+    media.duration = 10;
+    media.emit('loadedmetadata');
+    src.play();
+    src.next();
+    media.emit('loadedmetadata');
+    media.emit('ended');
+    media.paused = true; // a failed file never plays
+    media.emit('error');
+    expect(skipped).toEqual(['bad.mp3']);
+    expect(media.src).toBe('blob:b');
+    expect(media.paused).toBe(true);
+  });
+
+  it('ignores seeking while the length is still being found', () => {
+    const { media, src } = setup();
+    media.duration = Infinity;
+    media.emit('loadedmetadata');
+    src.seek(0);
+    expect(media.currentTime).toBe(1e7);
+  });
+
   it('finds the length of a recording that does not state it', async () => {
     const { media, src } = setup();
     media.duration = Infinity;

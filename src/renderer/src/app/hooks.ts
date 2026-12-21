@@ -75,6 +75,8 @@ export function useShortcuts(isFullScreen: boolean): void {
       // A focused button is pressed with Space or Enter, as everywhere else in Windows.
       if ((e.key === ' ' || e.key === 'Enter') && target?.closest('button, [role="button"]'))
         return;
+      // The list of shortcuts is in front of everything: only closing it works.
+      if (useUi.getState().shortcuts && e.key !== 'Escape' && e.key !== '?') return;
       const src = runtime.source;
       switch (e.key) {
         case 'F11':
