@@ -1,7 +1,7 @@
 # Phase 4.5 — Hardening
 
 Before going further, everything built so far was given to an independent reviewer, and what it
-found was fixed. Then it was reviewed again. This page says what changed and what is still open.
+found was fixed. That was done three times; the third review found no serious fault. This page says what changed and what is still open.
 
 ## What changed
 
@@ -32,7 +32,8 @@ songs change, the outgoing scene keeps its own colours.
 The camera now moves in slowly for louder parts of a song.
 
 **Easier to use.** Side panels no longer cover the scene. `?` lists all shortcuts. The first start
-says how to begin. Windows' reduced-motion setting is respected everywhere.
+says how to begin. With Windows' reduced-motion setting on,
+nothing travels or drifts and scenes simply fade into each other.
 
 **Sturdier.** If a scene fails, the app shows Prelude and carries on. The app's window can't open
 other sites, use the camera or run outside code. It is served from its own private address, so it

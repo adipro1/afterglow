@@ -50,6 +50,55 @@ const m4a = (tags: Uint8Array, sound: Uint8Array) => [
   sound,
 ];
 
+/** An Ogg page: its number and checksum depend on the pages before it. */
+const page = (time: number, seq: number, body: Uint8Array) => {
+  const lens = [...Array<number>(Math.floor(body.length / 255)).fill(255), body.length % 255];
+  return join(
+    text('OggS'),
+    Uint8Array.of(0, 0),
+    num(time, true),
+    num(0),
+    num(42),
+    num(seq, true),
+    num(seq * 7919 + body.length),
+    Uint8Array.of(lens.length, ...lens),
+    body,
+  );
+};
+const opus = (tag: Uint8Array, sound: Uint8Array) => {
+  const tags: Uint8Array[] = [];
+  for (let i = 0; i < tag.length; i += 60_000) tags.push(tag.subarray(i, i + 60_000));
+  const out = [page(0, 0, text('OpusHead')), ...tags.map((t, i) => page(0, 1 + i, t))];
+  for (let i = 0; i * 4000 < sound.length; i++)
+    out.push(page(960 * (i + 1), out.length, sound.subarray(i * 4000, i * 4000 + 4000)));
+  return out;
+};
+const el = (id: number[], body: Uint8Array) =>
+  join(
+    Uint8Array.from([...id, 0x10 | 0]),
+    num(0).subarray(0, 0),
+    new Uint8Array([body.length >> 16, body.length >> 8, body.length].map((v) => v & 255)),
+    body,
+  );
+const webm = (tag: Uint8Array, sound: Uint8Array) => [
+  el([0x1a, 0x45, 0xdf, 0xa3], text('webm')),
+  Uint8Array.of(0x18, 0x53, 0x80, 0x67, 0x01, 255, 255, 255, 255, 255, 255, 255),
+  el([0x12, 0x54, 0xc3, 0x67], tag),
+  el([0x1f, 0x43, 0xb6, 0x75], sound.subarray(0, 200_000)),
+  el([0x1f, 0x43, 0xb6, 0x75], sound.subarray(200_000)),
+];
+const ape = (n: number) => {
+  const size = num(n + 32, true);
+  return join(
+    new Uint8Array(n),
+    text('APETAGEX'),
+    num(2000, true),
+    size,
+    num(1, true),
+    new Uint8Array(12),
+  );
+};
+
 describe('song identity', () => {
   it('tells apart songs that end in the same silence', async () => {
     const silence = new Uint8Array(600_000);
@@ -57,6 +106,11 @@ describe('song identity', () => {
     const b = await keyOf(file('b.wav', ...wav(join(noise(300_000, 2), silence))));
     expect(a).toMatch(/^sound:/);
     expect(a).not.toBe(b);
+    const [c, d] = [noise(400_000, 4), noise(400_000, 5)];
+    for (const make of [opus, webm])
+      expect(await keyOf(file('c', ...make(text('x'), c)))).not.toBe(
+        await keyOf(file('d', ...make(text('x'), d))),
+      );
   });
 
   it('tells apart songs that differ only in length', async () => {
@@ -78,6 +132,18 @@ describe('song identity', () => {
     );
     await same(file('a.flac', ...flac(text('x'), s)), file('a.flac', ...flac(text('longer'), s)));
     await same(file('a.m4a', ...m4a(text('x'), s)), file('a.m4a', ...m4a(text('longer!'), s)));
+    await same(
+      file('a.opus', ...opus(text('x'), s)),
+      file('a.opus', ...opus(text('a longer title'), s)),
+      file('a.opus', ...opus(noise(150_000, 3), s)), // with a cover
+    );
+    await same(file('a.webm', ...webm(text('x'), s)), file('a.webm', ...webm(text('longer'), s)));
+    await same(
+      file('a.mp3', s),
+      file('a.mp3', id3v2(500), id3v2(90), s),
+      file('a.mp3', s, ape(64), id3v1),
+      file('a.mp3', s, id3v1, ape(64)),
+    );
     const list = join(text('LIST'), num(4, true), text('INFO'));
     await same(file('a.wav', ...wav(s)), file('a.wav', ...wav(s, list)));
   });

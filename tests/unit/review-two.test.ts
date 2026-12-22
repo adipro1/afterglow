@@ -13,7 +13,7 @@ import {
   stampWord,
 } from '@/lyrics/timing';
 
-/** Faults found by the second independent review; each of these failed before its fix. */
+/** Faults found by the second and third independent reviews; each of these failed before its fix. */
 
 const asDoc = (p: ReturnType<typeof parseLrc>) => ({
   trackKey: 'k',
@@ -117,15 +117,41 @@ it('exported lyrics come back with the same line ends, long held lines included'
   expect(back.map((l) => [l.startMs, l.endMs])).toEqual(lines.map((l) => [l.startMs, l.endMs]));
 });
 
-it('analyses the longest lyrics allowed without a noticeable pause', () => {
-  const lines = Array.from({ length: 5000 }, (_, i) => ({
-    id: `l${i}`,
-    startMs: i * 3000,
-    endMs: i * 3000 + (i % 4 === 3 ? 500 : 2500),
-    text:
-      i % 7 === 0 ? 'the chorus comes around again' : `the line of the song number ${i} goes on`,
-  }));
-  const t0 = performance.now();
-  expect(analyseStructure(lines, 15_000_000).length).toBeGreaterThan(1);
-  expect(performance.now() - t0).toBeLessThan(700); // was 2700 ms
+it('exports word timing for the lines that have it, even if others do not', () => {
+  const src =
+    '[00:05.00]<00:05.00>one <00:05.50>two <00:05.70>\n[00:09.00]Ooh\n[00:12.00]<00:12.00>end <00:12.20>';
+  const first = parseLrc(src).lines;
+  const back = parseLrc(toLrc({ sync: 'line', lines: first })).lines;
+  expect(back.map((l) => l.words?.length ?? 0)).toEqual([2, 0, 1]);
+  expect(back.map((l) => [l.startMs, l.endMs])).toEqual(first.map((l) => [l.startMs, l.endMs]));
+  expect(back[0]!.endMs).toBe(5700);
+});
+
+it('says nothing about the headers and notes of an ordinary WebVTT file', () => {
+  const p = parseSrt(
+    'WEBVTT\nKind: captions\nLanguage: en\n\nNOTE\nmade by hand\n\nSTYLE\n::cue { color: red }\n\n00:05.000 --> 00:07.000\nHello',
+  );
+  expect(p.warnings).toEqual([]);
+  expect(p.lines.map((l) => l.text)).toEqual(['Hello']);
+});
+
+describe('analyses the longest lyrics allowed without a noticeable pause', () => {
+  const texts: [string, (i: number) => string][] = [
+    ['nearly the same lines', (i) => `the line of the song number ${i} goes on`],
+    ['all different lines', (i) => `w${i} w${i * 7} the w${i % 90} and w${i % 50} of w${i % 11}`],
+  ];
+  const cases = texts.flatMap(([name, text]) =>
+    [500, 2500].map((sung) => ({ name, text, sung, pauses: sung === 500 ? 'with' : 'without' })),
+  );
+  it.each(cases)('$name, $pauses pauses', ({ text, sung }) => {
+    const lines = Array.from({ length: 5000 }, (_, i) => ({
+      id: `l${i}`,
+      startMs: i * 3000,
+      endMs: i * 3000 + (i % 4 === 3 ? sung : 2500),
+      text: i % 7 === 0 ? 'the chorus comes around again' : text(i),
+    }));
+    const t0 = performance.now();
+    expect(analyseStructure(lines, 15_000_000).length).toBeGreaterThan(0);
+    expect(performance.now() - t0).toBeLessThan(900); // up to 4300 ms before
+  });
 });

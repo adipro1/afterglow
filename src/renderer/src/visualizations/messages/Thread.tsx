@@ -93,7 +93,8 @@ function weight(it: Item, t: number): number {
     case 'receipt':
       return presence(t, it.m.appearAt + 240, it.hideAt, springs.glide);
     case 'typing':
-      return presence(t, it.m.typingFrom ?? 0, it.m.appearAt, springs.snap);
+      // It gives its space back exactly as fast as the message takes it, so nothing dips.
+      return presence(t, it.m.typingFrom ?? 0, it.m.appearAt, springs.snap, springs.glide);
   }
 }
 

@@ -201,6 +201,34 @@ test.describe('Changing scenes and songs', () => {
   });
   test.afterAll(async () => app?.close());
 
+  test('reduced motion cross-fades between scenes instead of blinking', async () => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await selectScene(page, 'messages', 'thread');
+    await freezeAt(page, 21_000);
+    await page.waitForTimeout(600);
+    const { darkest, between } = await page.evaluate(async () => {
+      window.__afterglowTest!.selectScene('messages', 'drift');
+      let darkest = 9;
+      let between = 0;
+      const until = performance.now() + 700;
+      while (performance.now() < until) {
+        await new Promise((r) => requestAnimationFrame(r));
+        const o = [...document.querySelectorAll('.scene-layer')].map((el) =>
+          Number(getComputedStyle(el).opacity),
+        );
+        darkest = Math.min(
+          darkest,
+          o.reduce((a, b) => a + b, 0),
+        );
+        if (o.some((x) => x > 0.05 && x < 0.95)) between++;
+      }
+      return { darkest, between };
+    });
+    expect(darkest).toBeGreaterThan(0.6);
+    expect(between).toBeGreaterThan(8);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  });
+
   test('switching quickly never flashes to black', async () => {
     await selectScene(page, 'messages', 'thread');
     await freezeAt(page, 21_000);
@@ -287,9 +315,41 @@ test.describe('Changing scenes and songs', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('shortcuts')).toHaveCount(0);
     await expect(page.getByTestId('timing-editor')).toBeVisible();
+    await page.keyboard.press('l'); // the panel would open behind the editor
+    await expect(page.getByTestId('lyrics-panel')).not.toHaveClass(/is-open/);
     await page.keyboard.press('Backspace'); // and now it reaches the editor again
     await expect(count).not.toHaveText(before!);
   });
+});
+
+test('the next song never shows in the scene that is leaving', async () => {
+  // A fresh start: the next song's scene has not been loaded yet.
+  ({ app, page } = await launch());
+  await page.evaluate(() => window.__afterglowTest!.setDirector('auto'));
+  await freezeAt(page, 21_000);
+  await page.waitForTimeout(1200);
+  const r = await page.evaluate(async () => {
+    const old = document.querySelector('.scene-layer')!;
+    const before = window.__afterglowTest!.director();
+    window.__afterglowTest!.selectTrack(1);
+    let leaked = 0;
+    let frames = 0;
+    while (old.isConnected && frames < 200) {
+      if (old.textContent!.includes('Long Way Round')) leaked++;
+      frames++;
+      await new Promise((f) => requestAnimationFrame(f));
+    }
+    const after = window.__afterglowTest!.director();
+    return {
+      leaked,
+      frames,
+      changed: before.sceneId !== after.sceneId || before.variation !== after.variation,
+    };
+  });
+  expect(r.changed).toBe(true);
+  expect(r.frames).toBeGreaterThan(5);
+  expect(r.leaked).toBe(0);
+  await app.close();
 });
 
 /** A WAV that differs only at its start and ends in two seconds of silence. */

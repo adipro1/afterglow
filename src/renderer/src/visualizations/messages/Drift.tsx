@@ -144,7 +144,8 @@ export function Drift({
       const back = from === 0 ? depth : 9;
       const y = mix(-h / 2 - 4 * cqh, front - above - h - 2.5 * cqh, clamp(back));
       setTransform(title, transform({ x: '-50%', y, z: -back * STEP.z }, 1));
-      setOpacity(title, smoothstep(0, 1400, t) * clamp(1 - back * 0.36));
+      const seen = mix(1, nearTop(y, -back * STEP.z), clamp(back * 2));
+      setOpacity(title, smoothstep(0, 1400, t) * clamp(1 - back * 0.36) * seen);
       setSteppedBlur(title, back < 0.3 ? 0 : back * STEP.blur);
     }
 

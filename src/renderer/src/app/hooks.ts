@@ -3,7 +3,7 @@ import type { WindowState } from '@shared/ipc';
 import { runtime } from '@/state/playback';
 import { isControllable } from '@/playback/types';
 import { useDirector } from '@/director/store';
-import { openTimingEditor } from './timing';
+import { openTimingEditor, toggleLyrics } from './timing';
 import { useScene } from '@/state/scene';
 import { registry } from '@/visualizations/registry';
 import { toast } from './toast-store';
@@ -115,7 +115,7 @@ export function useShortcuts(isFullScreen: boolean): void {
           return;
         case 'l':
         case 'L':
-          useUi.getState().toggleLyricsPanel();
+          toggleLyrics();
           return;
         case 't':
         case 'T':

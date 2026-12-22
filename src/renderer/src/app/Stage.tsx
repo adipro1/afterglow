@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LyricsDocument, TrackRef } from '@shared/lyrics';
 import type { InterpretationPlan } from '@shared/interpretation';
 import { seedFor, type ArtPalette } from '@/design/palette';
@@ -59,7 +59,8 @@ const nextKey = (sceneId: string, variation: string) => `${sceneId}:${variation}
 /**
  * Hosts the active visualisation. Scene code is loaded on demand. When the scene, variation or
  * song changes, the old layer sinks back while the new one surfaces, then the old one is
- * unmounted (freeing its DOM/GPU resources). At most two scenes are ever mounted.
+ * unmounted (freeing its DOM/GPU resources). Two scenes are mounted during a change, three for a
+ * moment when scenes are switched faster than they can leave.
  *
  * On a song change the outgoing layer keeps showing the *old* song, frozen at its last frame,
  * so the hand-off reads as one conversation ending and the next beginning — never a blank cut.
@@ -163,8 +164,13 @@ export function Stage() {
     };
   }, [sceneId, variation]);
 
-  // Song change: hand over from the old conversation to the new one.
-  useEffect(() => {
+  // Song change: hand over from the old conversation to the new one. Before anything is painted, so
+  // the new song never shows, even for a frame, in the scene that is about to leave.
+  const layersRef = useRef(layers);
+  useLayoutEffect(() => {
+    layersRef.current = layers;
+  }, [layers]);
+  useLayoutEffect(() => {
     const prev = last.current;
     const key = track?.key ?? null;
     if (prev.key === key) return;
@@ -176,17 +182,17 @@ export function Stage() {
       at: prev.at,
     };
     last.current = { key, at: 0, lyrics, track, interpretation, palette };
-    if (prev.key === null || reducedMotion) return;
-    setLayers((ls) => {
-      const live = ls.find((l) => l.phase !== 'exit');
-      const scene = useScene.getState();
-      // The director may open the new song in a different scene: that scene change will do the
-      // hand-off, carrying the old song on the outgoing layer.
-      if (live && (live.mod.meta.id !== scene.sceneId || live.variation !== scene.variation)) {
-        pendingFrozen.current = frozen;
-      } else if (live) queueMicrotask(() => surface(live.mod, live.variation, frozen));
-      return ls;
-    });
+    const live = layersRef.current.find((l) => l.phase !== 'exit');
+    if (prev.key === null || !live) return;
+    const scene = useScene.getState();
+    // The director may open the new song in a different scene: that scene change will do the
+    // hand-off. Its code may still be loading, so the old song is held in place until then.
+    if (live.mod.meta.id !== scene.sceneId || live.variation !== scene.variation) {
+      pendingFrozen.current = frozen;
+      setLayers((ls) =>
+        ls.map((l) => (l.key === live.key ? { ...l, frozen: l.frozen ?? frozen } : l)),
+      );
+    } else if (!reducedMotion || live.frozen) surface(live.mod, live.variation, frozen);
     // The analysis is copied as it was when the song changed; later refinements don't hand over.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track, lyrics, reducedMotion]);

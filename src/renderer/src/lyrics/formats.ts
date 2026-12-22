@@ -67,7 +67,7 @@ function finishLines(
     const brk = sortedBreaks.find((b) => b > l.startMs) ?? Infinity;
     const lastWord = l.words?.at(-1);
     const sungUntil = lastWord
-      ? Math.max(lastWord.endMs, lastWord.startMs + 400)
+      ? lastWord.endMs
       : l.startMs + estimateLineMs(tokenize(l.text).length);
     // An empty timestamp says when a line ends, even if it is held much longer than usual.
     const stop = !lastWord && brk < Infinity && brk <= next ? brk : Math.min(brk, sungUntil);
@@ -311,7 +311,10 @@ export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
   for (const rows of cues) {
     const ti = rows[0]!.includes('-->') ? 0 : -1;
     if (ti < 0) {
-      if (rows.some((r) => r && !/^\d+$/.test(r) && !/^WEBVTT|^NOTE|^STYLE/.test(r))) skipped++;
+      // A header, note or style block is skipped whole: nothing in it is sung.
+      const first = rows.find(Boolean) ?? '';
+      if (/^(?:WEBVTT|NOTE|STYLE|REGION)\b/.test(first)) continue;
+      if (rows.some((r) => r && !/^\d+$/.test(r))) skipped++;
       continue;
     }
     const [a, b] = rows[ti]!.split('-->');
@@ -327,7 +330,9 @@ export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
     raw.push({ startMs, endMs: Math.max(endMs, startMs + 1), text });
   }
   if (skipped)
-    warnings.push(`${skipped} block${skipped > 1 ? 's' : ''} couldn't be read and were left out.`);
+    warnings.push(
+      `${skipped} block${skipped > 1 ? 's' : ''} couldn't be read and ${skipped > 1 ? 'were' : 'was'} left out.`,
+    );
   if (raw.length > MAX_LINES) {
     warnings.push(`Only the first ${MAX_LINES} lines were kept.`);
     raw.length = MAX_LINES;
@@ -450,8 +455,8 @@ function fmt(ms: number): string {
 }
 
 /**
- * Write a document as LRC. With word timing it becomes enhanced LRC ("<mm:ss.xx>" before each
- * word). A line whose end can't be guessed gets an empty timestamp there, so ends survive a round trip.
+ * Write a document as LRC. Lines with word timing become enhanced LRC ("<mm:ss.xx>" before
+ * each word). A line whose end can't be guessed gets an empty timestamp there, so ends survive a round trip.
  */
 export function toLrc(
   doc: Pick<LyricsDocument, 'lines' | 'sync'>,
@@ -472,7 +477,7 @@ export function toLrc(
           : l.singer === 'duet'
             ? 'D: '
             : '';
-    const words = doc.sync === 'word' && l.words?.length ? l.words : null;
+    const words = l.words?.length ? l.words : null;
     const body = words
       ? words.map((w, k) => `${k && !w.joined ? ' ' : ''}<${fmt(w.startMs)}>${w.text}`).join('') +
         ` <${fmt(l.endMs)}>`

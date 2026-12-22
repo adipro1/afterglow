@@ -193,9 +193,12 @@ export function analyseStructure(
     let s = ids.length * 2;
     for (const id of ids) {
       const b = blocks[id]!;
+      const heard = new Map<number, number>();
       for (let i = b.from; i < b.to; i++) {
-        for (let j = i + 1; j < b.to; j++) {
-          if (lineSimilarity(words[i]!, words[j]!) >= STRUCTURE.lineSimilarity) s += 0.5;
+        if (words[i]!.length) {
+          const before = heard.get(idOf[i]!) ?? 0;
+          s += 0.5 * before; // one half for every earlier line like it
+          heard.set(idOf[i]!, before + 1);
         }
         if (titleWords.length && titleWords.every((w) => words[i]!.includes(w))) s += 0.75;
       }
