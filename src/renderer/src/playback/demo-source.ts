@@ -18,6 +18,7 @@ export interface DemoSourceOptions {
  */
 export class DemoPlaybackSource implements ControllablePlaybackSource {
   readonly kind = 'demo' as const;
+  stayOnTrack = false;
   private listeners = new Set<(s: PlaybackSnapshot) => void>();
   private index = 0;
   private playing = false;
@@ -65,6 +66,8 @@ export class DemoPlaybackSource implements ControllablePlaybackSource {
 
   play(): void {
     if (this.playing) return;
+    // Play at the very end starts the song again.
+    if (this.truePosition() >= this.track.durationMs) this.pos = 0;
     this.rebase();
     this.playing = true;
     this.publish(false);
@@ -112,7 +115,7 @@ export class DemoPlaybackSource implements ControllablePlaybackSource {
   /** Advance bookkeeping; handles end-of-track. Exposed for deterministic tests. */
   tick(): void {
     if (this.playing && this.truePosition() >= this.track.durationMs) {
-      if (this.loop || this.index < this.tracks.length - 1) {
+      if (!this.stayOnTrack && (this.loop || this.index < this.tracks.length - 1)) {
         this.select((this.index + 1) % this.tracks.length);
         return;
       }

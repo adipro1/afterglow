@@ -50,5 +50,12 @@ export function useConversation(
     }
   });
 
-  return { plan, structure };
+  // When the lyrics change to a shorter version, the count above is one frame behind: never let a
+  // composition look up a message the new plan doesn't have.
+  const landed = Math.min(structure.landed, plan.messages.length - 1);
+  const safe = useMemo(
+    () => (landed === structure.landed ? structure : { ...structure, landed }),
+    [structure, landed],
+  );
+  return { plan, structure: safe };
 }

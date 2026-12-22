@@ -33,6 +33,10 @@ interface EdgePanelProps {
    */
   flashRef?: Ref<SVGSVGElement>;
   'data-testid'?: string;
+  role?: string;
+  'aria-label'?: string;
+  /** Closed panels stay mounted for their animation: `inert` keeps the keyboard out of them. */
+  inert?: boolean;
 }
 
 /**
@@ -123,7 +127,7 @@ export function EdgePanel({
       ref={ref}
       className={`edge-panel edge-panel--${intensity} ${className ?? ''}`}
       style={{ ...style, ['--edge-radius' as string]: `${radius}px` }}
-      data-testid={rest['data-testid']}
+      {...rest}
     >
       <div className="edge-panel__body">{children}</div>
       {lit && light(lightAngle, 'a')}

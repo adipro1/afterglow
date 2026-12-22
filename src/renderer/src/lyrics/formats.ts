@@ -1,5 +1,5 @@
 import type { LyricLine, LyricWord, LyricsDocument, LyricsSyncLevel } from '@shared/lyrics';
-import { estimateLineMs, tokenize } from './words';
+import { estimateLineMs, joinWords, segment, tokenize } from './words';
 
 /**
  * Readers for the lyric files people actually have: LRC (including "enhanced" LRC with
@@ -67,9 +67,11 @@ function finishLines(
     const brk = sortedBreaks.find((b) => b > l.startMs) ?? Infinity;
     const lastWord = l.words?.at(-1);
     const sungUntil = lastWord
-      ? Math.max(lastWord.endMs, lastWord.startMs + 400)
+      ? lastWord.endMs
       : l.startMs + estimateLineMs(tokenize(l.text).length);
-    let endMs = l.endMs ?? Math.min(next, brk, sungUntil);
+    // An empty timestamp says when a line ends, even if it is held much longer than usual.
+    const stop = !lastWord && brk < Infinity && brk <= next ? brk : Math.min(brk, sungUntil);
+    let endMs = l.endMs ?? Math.min(next, stop);
     // Two lines sharing a timestamp (or a break right on it): keep the line visible briefly.
     if (endMs <= l.startMs) endMs = l.startMs + 300;
     const words = l.words?.map((w, wi, ws) => ({
@@ -92,6 +94,28 @@ function syncOf(lines: LyricLine[]): LyricsSyncLevel {
   return lines.every((l) => l.words?.length) ? 'word' : 'line';
 }
 
+/**
+ * Lines sharing one timestamp. When most of the song is like that the file is bilingual: keep the
+ * original (it comes first) and say so. Otherwise they are halves of one line: join them.
+ */
+function mergeSameTime<T extends { startMs: number; text: string; words?: LyricWord[] }>(
+  raw: T[],
+  warnings: string[],
+): T[] {
+  const groups = new Map<number, T[]>();
+  for (const l of raw) groups.set(l.startMs, [...(groups.get(l.startMs) ?? []), l]);
+  const shared = [...groups.values()].filter((g) => g.length > 1);
+  if (!shared.length) return raw;
+  const bilingual = shared.length >= 3 && shared.length * 2 >= groups.size;
+  if (bilingual)
+    warnings.push('This file has a translation under each line. Only the original is shown.');
+  return [...groups.values()].map((g) => {
+    if (g.length === 1 || bilingual) return g[0]!;
+    // Joined lines have no common word timing.
+    return { ...g[0]!, text: g.map((l) => l.text).join(' '), words: undefined };
+  });
+}
+
 /* ───────────── LRC ───────────── */
 
 const META_KEYS: Record<string, 'title' | 'artist' | 'album'> = {
@@ -112,27 +136,35 @@ function parseWordTags(
   const words: LyricWord[] = [];
   const lead = clean(parts[0] ?? '');
   if (lead)
-    for (const w of tokenize(lead)) words.push({ text: w, startMs: lineStart, endMs: lineStart });
+    for (const w of segment(lead)) words.push({ ...w, startMs: lineStart, endMs: lineStart });
+  // Words the file wrote without a space between them stay together ("to|night", 君|を|待つ).
+  let glued = lead !== '' && !/\s$/.test(parts[0]!);
   for (let i = 1; i < parts.length; i += 2) {
     const t = lrcTime(parts[i]!);
     if (t === null) continue;
     const at = Math.max(0, t - offset);
     // A tag followed by nothing marks the end of the previous word.
-    const tokens = tokenize(parts[i + 1] ?? '');
+    const part = parts[i + 1] ?? '';
+    const tokens = segment(part);
     if (!tokens.length) {
       const prev = words.at(-1);
       if (prev) prev.endMs = Math.max(prev.startMs, at);
+      if (/\s/.test(part)) glued = false;
       continue;
     }
     // Several words after one tag share it (rare, but seen in the wild).
-    for (const w of tokens) words.push({ text: w, startMs: at, endMs: at });
+    tokens.forEach((w, k) => {
+      const joined = k ? w.joined : glued && !/^\s/.test(part);
+      words.push({ text: w.text, startMs: at, endMs: at, ...(joined ? { joined: true } : {}) });
+    });
+    glued = !/\s$/.test(part);
   }
   for (let i = 0; i < words.length; i++) {
     const w = words[i]!;
     const next = words[i + 1];
     if (w.endMs <= w.startMs) w.endMs = next ? Math.max(w.startMs, next.startMs) : w.startMs + 500;
   }
-  return { text: words.map((w) => w.text).join(' '), words: words.length ? words : undefined };
+  return { text: joinWords(words), words: words.length ? words : undefined };
 }
 
 export function parseLrc(input: string, idPrefix = 'lrc'): ParsedLyrics {
@@ -191,12 +223,20 @@ export function parseLrc(input: string, idPrefix = 'lrc'): ParsedLyrics {
   let outOfOrder = false;
   let last = -1;
   for (const { times, body } of tagged) {
+    // "[00:10.00][Chorus]" is a label with a time, not something anyone sings.
+    if (/^\s*\[[^\]]*\]\s*$/.test(body)) continue;
+    // Word tags belong to one of the line's timestamps; for its repeats they move along.
+    const firstTag = lrcTime(/<([^>]*)>/.exec(body)?.[1] ?? '');
+    const own =
+      firstTag === null
+        ? times[0]!
+        : times.reduce((a, b) => (Math.abs(b - firstTag) < Math.abs(a - firstTag) ? b : a));
     for (const t of times) {
       const startMs = Math.max(0, t - offset);
       if (startMs < last) outOfOrder = true;
       last = startMs;
       const { text: withoutSinger, singer } = takeSinger(body.trim());
-      const parsed = parseWordTags(withoutSinger, startMs, offset);
+      const parsed = parseWordTags(withoutSinger, startMs, offset - (t - own));
       // A timestamp with no words is a deliberate silence: it ends the line before it.
       if (!parsed.text) breaks.push(startMs);
       else raw.push({ startMs, text: parsed.text, words: parsed.words, singer });
@@ -209,7 +249,7 @@ export function parseLrc(input: string, idPrefix = 'lrc'): ParsedLyrics {
     warnings.push(`Only the first ${MAX_LINES} lines were kept.`);
     raw.length = MAX_LINES;
   }
-  const lines = finishLines(raw, breaks, idPrefix, meta.lengthMs);
+  const lines = finishLines(mergeSameTime(raw, warnings), breaks, idPrefix, meta.lengthMs);
   return { format: 'lrc', sync: syncOf(lines), lines, untimed: [], meta, warnings };
 }
 
@@ -223,15 +263,31 @@ function srtTime(s: string): number | null {
   return (Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000 + frac;
 }
 
+const ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  lrm: '\u200e',
+  rlm: '\u200f',
+};
+
 /** Subtitle markup that isn't part of the words: <i>, <font …>, {\an8}, speaker labels in VTT. */
 const stripMarkup = (s: string) =>
   s
     .replace(/<\/?[A-Za-z][^>]*>/g, '')
+    .replace(/<\d{1,3}:[\d:.,]+>/g, '') // WebVTT word timestamps
     .replace(/\{\\[^}]*\}/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ');
+    .replace(
+      /&(?:#(\d{1,6})|#x([\da-f]{1,5})|(amp|lt|gt|quot|apos|nbsp|lrm|rlm));/gi,
+      (all, dec, hex, name) => {
+        const code = dec ? Number(dec) : hex ? parseInt(hex, 16) : 0;
+        if (code) return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+        return ENTITIES[String(name).toLowerCase()] ?? all;
+      },
+    );
 
 export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
   const warnings: string[] = [];
@@ -240,11 +296,25 @@ export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
     .replace(/\r\n|\r/g, '\n')
     .split(/\n\s*\n/);
   let skipped = 0;
-  for (const block of blocks) {
+  // Some files leave out the empty line between cues: every time line starts a new one, and the
+  // bare number above it is that cue's number.
+  const cues = blocks.flatMap((block) => {
     const rows = block.split('\n').map((r) => r.trim());
-    const ti = rows.findIndex((r) => r.includes('-->'));
+    const at = rows.flatMap((r, i) => (r.includes('-->') ? [i] : []));
+    if (!at.length) return [rows];
+    return at.map((from, k) => {
+      const to = at[k + 1];
+      if (to === undefined) return rows.slice(from);
+      return rows.slice(from, /^\d+$/.test(rows[to - 1]!) && to - 1 > from ? to - 1 : to);
+    });
+  });
+  for (const rows of cues) {
+    const ti = rows[0]!.includes('-->') ? 0 : -1;
     if (ti < 0) {
-      if (rows.some((r) => r && !/^\d+$/.test(r) && !/^WEBVTT|^NOTE|^STYLE/.test(r))) skipped++;
+      // A header, note or style block is skipped whole: nothing in it is sung.
+      const first = rows.find(Boolean) ?? '';
+      if (/^(?:WEBVTT|NOTE|STYLE|REGION)\b/.test(first)) continue;
+      if (rows.some((r) => r && !/^\d+$/.test(r))) skipped++;
       continue;
     }
     const [a, b] = rows[ti]!.split('-->');
@@ -260,13 +330,15 @@ export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
     raw.push({ startMs, endMs: Math.max(endMs, startMs + 1), text });
   }
   if (skipped)
-    warnings.push(`${skipped} block${skipped > 1 ? 's' : ''} couldn't be read and were left out.`);
+    warnings.push(
+      `${skipped} block${skipped > 1 ? 's' : ''} couldn't be read and ${skipped > 1 ? 'were' : 'was'} left out.`,
+    );
   if (raw.length > MAX_LINES) {
     warnings.push(`Only the first ${MAX_LINES} lines were kept.`);
     raw.length = MAX_LINES;
   }
   // Overlapping cues would put two lines on screen at once; trim each to the next start.
-  const sorted = raw.sort((x, y) => x.startMs - y.startMs);
+  const sorted = mergeSameTime(raw, warnings).sort((x, y) => x.startMs - y.startMs);
   let overlaps = 0;
   sorted.forEach((l, i) => {
     const next = sorted[i + 1];
@@ -290,9 +362,16 @@ export function parseSrt(input: string, idPrefix = 'srt'): ParsedLyrics {
 
 /* ───────────── Plain text ───────────── */
 
-/** "[Chorus]", "(Verse 2)", "Pre-Chorus:" — lyric-sheet labels, not lyrics. */
-const SECTION_LABEL =
-  /^\s*[[(]?\s*(intro|verse|pre-?chorus|chorus|post-?chorus|bridge|hook|refrain|outro|interlude|breakdown|instrumental)\b[^\])]*[\])]?\s*:?\s*$/i;
+/**
+ * "[Chorus]", "[Verse 1: Name]", "(Verse 2)", "Pre-Chorus:" — lyric-sheet labels, not lyrics.
+ * Outside square brackets only a bare label counts: "Bridge over quiet water" is a line.
+ */
+const LABEL =
+  '(?:intro|verse|pre-?chorus|chorus|post-?chorus|bridge|hook|refrain|outro|interlude|breakdown|instrumental)';
+const SECTION_LABEL = new RegExp(
+  `^\\s*(?:\\[\\s*${LABEL}\\b[^\\]]*\\]|\\(?\\s*${LABEL}(?:\\s+(?:\\d{1,2}|[ivx]{1,4}|x\\d))?\\s*\\)?)\\s*:?\\s*$`,
+  'i',
+);
 
 export function parsePlainText(input: string): ParsedLyrics {
   const untimed = splitLines(input)
@@ -302,13 +381,45 @@ export function parsePlainText(input: string): ParsedLyrics {
   return { format: 'text', sync: 'none', lines: [], untimed, meta: {}, warnings: [] };
 }
 
+/* ───────────── Text encoding ───────────── */
+
+/**
+ * Bytes → text. Lyric files come from every era: UTF-8 (with or without a BOM), UTF-16 from
+ * Notepad, and old Windows files in the Western code page.
+ */
+export function decodeLyrics(bytes: Uint8Array): { text: string; warnings: string[] } {
+  const [a, b] = bytes;
+  if (a === 0xff && b === 0xfe)
+    return { text: new TextDecoder('utf-16le').decode(bytes), warnings: [] };
+  if (a === 0xfe && b === 0xff)
+    return { text: new TextDecoder('utf-16be').decode(bytes), warnings: [] };
+  // UTF-16 without a BOM: every other byte of plain text is zero.
+  const head = bytes.subarray(0, 400);
+  const zeros = [0, 0];
+  head.forEach((v, i) => v === 0 && zeros[i % 2]!++);
+  if (zeros[1]! > head.length / 5)
+    return { text: new TextDecoder('utf-16le').decode(bytes), warnings: [] };
+  if (zeros[0]! > head.length / 5)
+    return { text: new TextDecoder('utf-16be').decode(bytes), warnings: [] };
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), warnings: [] };
+  } catch {
+    return {
+      text: new TextDecoder('windows-1252').decode(bytes),
+      warnings: [
+        'This file uses an old text encoding. If some letters look wrong, save it again as UTF-8.',
+      ],
+    };
+  }
+}
+
 /* ───────────── Detection ───────────── */
 
 export function detectFormat(fileName: string, text: string): LyricsFormat {
   const ext = /\.([a-z0-9]+)$/i.exec(fileName)?.[1]?.toLowerCase();
   if (ext === 'lrc' || ext === 'elrc') return 'lrc';
   if (ext === 'srt' || ext === 'vtt') return 'srt';
-  if (ext === 'txt') return 'text';
+  // Everything else, .txt included, is judged by what's inside: timed lyrics often end in .txt.
   if (/^\s*\[\d{1,3}:\d{1,2}/m.test(text)) return 'lrc';
   if (/\d{1,2}:\d{2}[,.]\d{1,3}\s*-->/.test(text)) return 'srt';
   return 'text';
@@ -344,8 +455,8 @@ function fmt(ms: number): string {
 }
 
 /**
- * Write a document as LRC. With word timing it becomes enhanced LRC ("<mm:ss.xx>" before each
- * word). Silences longer than a second get an empty timestamp so line ends survive a round trip.
+ * Write a document as LRC. Lines with word timing become enhanced LRC ("<mm:ss.xx>" before
+ * each word). A line whose end can't be guessed gets an empty timestamp there, so ends survive a round trip.
  */
 export function toLrc(
   doc: Pick<LyricsDocument, 'lines' | 'sync'>,
@@ -366,13 +477,22 @@ export function toLrc(
           : l.singer === 'duet'
             ? 'D: '
             : '';
-    const words = doc.sync === 'word' && l.words?.length ? l.words : null;
+    const words = l.words?.length ? l.words : null;
     const body = words
-      ? words.map((w) => `<${fmt(w.startMs)}>${w.text}`).join(' ') + ` <${fmt(l.endMs)}>`
+      ? words.map((w, k) => `${k && !w.joined ? ' ' : ''}<${fmt(w.startMs)}>${w.text}`).join('') +
+        ` <${fmt(l.endMs)}>`
       : l.text;
     out.push(`[${fmt(l.startMs)}]${singer}${body}`);
     const next = doc.lines[i + 1];
-    if (!next || next.startMs - l.endMs >= 1000) out.push(`[${fmt(l.endMs)}]`);
+    const guess = words
+      ? l.endMs
+      : Math.min(next?.startMs ?? Infinity, l.startMs + estimateLineMs(tokenize(l.text).length));
+    if (
+      !next ||
+      next.startMs - l.endMs >= 1000 ||
+      (Math.abs(guess - l.endMs) > 50 && l.endMs <= next.startMs)
+    )
+      out.push(`[${fmt(l.endMs)}]`);
   });
   return out.join('\n') + '\n';
 }

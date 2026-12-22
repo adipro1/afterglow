@@ -1,3 +1,4 @@
+import { toggleLyrics } from './timing';
 import { Icon } from '@/design/Icon';
 import { useDirector } from '@/director/store';
 import { usePlayback } from '@/state/playback';
@@ -39,7 +40,7 @@ export function StatusCluster({
           <dd>
             <button
               className="status__link"
-              onClick={() => useUi.getState().toggleLyricsPanel()}
+              onClick={() => toggleLyrics()}
               data-testid="status-lyrics"
             >
               {sync ? syncLabel[sync] : 'None'}
@@ -61,6 +62,14 @@ export function StatusCluster({
           </dd>
         </div>
       </dl>
+      <button
+        className="iconbtn status__help"
+        aria-label="Keyboard shortcuts"
+        title="Keyboard shortcuts (?)"
+        onClick={() => useUi.setState((s) => ({ shortcuts: !s.shortcuts }))}
+      >
+        ?
+      </button>
       <button
         className="iconbtn"
         aria-label={isFullScreen ? 'Exit fullscreen' : 'Fullscreen'}

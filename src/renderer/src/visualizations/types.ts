@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react';
 import type { LyricsDocument, TrackRef } from '@shared/lyrics';
-import type { MoodLabel, ThemeId } from '@shared/interpretation';
+import type { InterpretationPlan, MoodLabel, ThemeId } from '@shared/interpretation';
 
 export type QualityLevel = 'performance' | 'balanced' | 'quality';
 
@@ -41,6 +41,8 @@ export interface VisualizationMeta {
 export interface SceneProps {
   lyrics: LyricsDocument | null;
   track: TrackRef | null;
+  /** The song's analysis: sections with their energy and focus words. Null without timed lyrics. */
+  interpretation: InterpretationPlan | null;
   variation: string;
   quality: QualityLevel;
   reducedMotion: boolean;

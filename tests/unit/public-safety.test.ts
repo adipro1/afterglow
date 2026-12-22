@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error — plain .mjs script without type declarations
-import { scanFile } from '../../scripts/public-safety.mjs';
+import { badCommitEmails, scanFile } from '../../scripts/public-safety.mjs';
 
 type Finding = { path: string; line: number; why: string };
 const scan = (path: string, text: string, words: string[] = []): Finding[] =>
@@ -30,6 +30,16 @@ describe('public-safety scan', () => {
     expect(scan('a.md', j('mail me at someone', '@gmail.com'))).toHaveLength(1);
     expect(scan('a.md', j('C:', '\\Users\\', 'someone\\Desktop'))).toHaveLength(1);
     expect(scan('a.md', j('1+me', '@users.noreply.github.com'))).toEqual([]);
+  });
+
+  it('catches commits made with a personal email', () => {
+    const noreply = j('1+me', '@users.noreply.github.com');
+    const personal = j('someone', '@gmail.com');
+    const github = j('noreply', '@github.com');
+    expect(badCommitEmails(`abc\t${noreply}\t${github}\n`)).toEqual([]);
+    const [found] = badCommitEmails(`abc\t${personal}\t${github}\n`);
+    expect(found.path).toContain('abc');
+    expect(found.why).not.toContain(personal); // the report itself is public too
   });
 
   it('catches words from the private word list, case-insensitively', () => {

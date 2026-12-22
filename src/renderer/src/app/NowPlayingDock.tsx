@@ -1,12 +1,18 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { EdgePanel } from '@/design/EdgePanel';
 import { Artwork } from '@/design/Artwork';
 import { Icon } from '@/design/Icon';
+import { setText, setTransform } from '@/engine/style';
 import { useTicker } from '@/engine/ticker';
 import { runtime, usePlayback } from '@/state/playback';
 import { isControllable } from '@/playback/types';
 import { formatTime } from './hooks';
 import { SongMap } from './SongMap';
+import { skipTrack } from './transport';
 
 export function NowPlayingDock({ hidden }: { hidden: boolean }) {
   const track = usePlayback((s) => s.track);
@@ -26,13 +32,16 @@ export function NowPlayingDock({ hidden }: { hidden: boolean }) {
   useTicker(({ now }) => {
     const pos = scrubbing.current ?? runtime.position(now);
     const p = duration ? pos / duration : 0;
-    if (fillRef.current) fillRef.current.style.transform = `scaleX(${p})`;
-    if (barRef.current)
-      barRef.current.setAttribute('aria-valuenow', String(Math.round(pos / 1000)));
+    setTransform(fillRef.current, `scaleX(${p.toFixed(5)})`);
     const sec = Math.floor(pos / 1000);
-    if (sec !== lastSecond.current && elapsedRef.current) {
+    if (sec !== lastSecond.current) {
       lastSecond.current = sec;
-      elapsedRef.current.textContent = formatTime(pos);
+      setText(elapsedRef.current, formatTime(pos));
+      barRef.current?.setAttribute('aria-valuenow', String(sec));
+      barRef.current?.setAttribute(
+        'aria-valuetext',
+        `${formatTime(pos)} of ${formatTime(duration)}`,
+      );
     }
   });
 
@@ -55,6 +64,17 @@ export function NowPlayingDock({ hidden }: { hidden: boolean }) {
     scrubbing.current = null;
   };
 
+  // Left and right work everywhere; the bar itself also has the other usual slider keys.
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (!controllable) return;
+    const by = { ArrowUp: 5000, ArrowDown: -5000, PageUp: 15_000, PageDown: -15_000 }[e.key];
+    if (e.key === 'Home') src.seek(0);
+    else if (e.key === 'End') src.seek(Math.max(0, duration - 1000));
+    else if (by) src.seek(Math.max(0, Math.min(duration, runtime.position() + by)));
+    else return;
+    e.preventDefault();
+  };
+
   return (
     <EdgePanel
       className={`dock ${hidden ? 'is-hidden' : ''}`}
@@ -72,7 +92,7 @@ export function NowPlayingDock({ hidden }: { hidden: boolean }) {
         </div>
         {controllable && (
           <div className="dock__transport">
-            <button className="iconbtn" aria-label="Previous" onClick={() => src.previous?.()}>
+            <button className="iconbtn" aria-label="Previous" onClick={() => skipTrack(-1)}>
               <Icon name="previous" size={14} />
             </button>
             <button
@@ -83,7 +103,7 @@ export function NowPlayingDock({ hidden }: { hidden: boolean }) {
             >
               <Icon name={isPlaying ? 'pause' : 'play'} size={14} />
             </button>
-            <button className="iconbtn" aria-label="Next" onClick={() => src.next?.()}>
+            <button className="iconbtn" aria-label="Next" onClick={() => skipTrack(1)}>
               <Icon name="next" size={14} />
             </button>
           </div>
@@ -101,6 +121,7 @@ export function NowPlayingDock({ hidden }: { hidden: boolean }) {
           aria-label="Song position"
           aria-valuemin={0}
           aria-valuemax={Math.round(duration / 1000)}
+          onKeyDown={onKey}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}

@@ -98,16 +98,24 @@ describe('timing editor model', () => {
     expect(JSON.stringify(d)).toBe(before);
   });
 
-  it('opening an imported file keeps its real timing, and only real word timing', () => {
+  it('opening an imported file keeps all the timing it has', () => {
     const lrc = parseLrc('[00:01.00]<00:01.00>Word <00:01.50>timed <00:02.00>\n[00:04.00]Plain');
     const d = draftFromDocument({ trackKey: 'k', sync: lrc.sync, lines: lrc.lines, source: src });
     expect(d.lines[0]!.startMs).toBe(1000);
-    // The file is line-synced overall, so its words are treated as untimed.
-    expect(d.lines[0]!.words.every((w) => w.startMs === null)).toBe(true);
+    expect(d.lines[0]!.words.map((w) => w.startMs)).toEqual([1000, 1500]);
+    expect(d.lines[1]!.words.every((w) => w.startMs === null)).toBe(true);
     const back = draftToDocument(d);
     expect(back.lines.map((l) => [l.startMs, l.endMs])).toEqual(
       lrc.lines.map((l) => [l.startMs, l.endMs]),
     );
+  });
+
+  it('re-timing words later than the old end does not collapse the line', () => {
+    let d = endLine(stampLine(fresh(), 0, 1000), 0, 2000);
+    [5000, 5500, 6000].forEach((t, w) => (d = stampWord(d, 0, w, t)));
+    const line = draftToDocument(d, 60_000).lines[0]!;
+    expect(line.startMs).toBe(5000);
+    expect(line.endMs).toBeGreaterThan(6000);
   });
 
   it('lines tapped out of order still play in time order', () => {

@@ -29,7 +29,6 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
-  overflow: hidden;
 }
 .msg-drift__bokeh i {
   position: absolute;
@@ -58,14 +57,16 @@
   position: absolute;
   left: 50%;
   top: 50%;
+  width: max-content;
+  max-width: 84cqw;
   text-align: center;
-  white-space: nowrap;
+  text-wrap: balance;
   opacity: 0;
   will-change: transform, opacity, filter;
 }
 .drift-title__name {
   font-family: var(--font-display);
-  font-size: clamp(34px, 5.2cqw, 76px);
+  font-size: clamp(38px, 6.4cqw, 110px);
   font-weight: 300;
   letter-spacing: -0.035em;
   line-height: 1;
@@ -86,51 +87,18 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  display: flex;
-  flex-direction: column;
+  width: max-content;
+  max-width: 76cqw;
   will-change: transform, opacity, filter;
-  --msg-font: clamp(20px, 2.6cqw, 36px);
+  --msg-font: clamp(22px, 3.15cqw, 58px);
 }
-.drift-item.side-in {
-  align-items: flex-start;
-}
-.drift-item.side-out {
-  align-items: flex-end;
+.drift-item[data-drift='typing'] {
+  transform-origin: 0 100%;
 }
 .drift-item .bubble {
-  max-width: 24em;
-  white-space: nowrap;
+  display: block;
+  max-width: none;
+}
+.drift-item .bubble__skin {
   box-shadow: 0 30px 60px -20px rgb(0 0 0 / 0.8);
-}
-.drift-sep {
-  margin: 0 0.6em 0.9em;
-  color: var(--text-lo);
-  font-size: 10.5px;
-}
-.drift-compose {
-  position: absolute;
-  left: 50%;
-  bottom: 2cqh;
-  transform: translate(-50%, 20%);
-  display: flex;
-  align-items: center;
-  font-size: clamp(16px, 1.7cqw, 24px);
-  color: var(--text-hi);
-  opacity: 0;
-  transition:
-    opacity 300ms var(--ease-out-quart),
-    transform 900ms var(--ease-spring);
-  will-change: transform, opacity;
-  text-shadow: 0 0 24px color-mix(in oklab, var(--tint-2), transparent 40%);
-}
-.drift-compose[data-open='1'] {
-  opacity: 1;
-  transform: translate(-50%, 0);
-}
-.drift-compose__caret {
-  width: 2px;
-  height: 1.1em;
-  margin-left: 2px;
-  background: var(--tint-2);
-  box-shadow: 0 0 12px var(--tint-2);
 }

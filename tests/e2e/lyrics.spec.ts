@@ -195,7 +195,7 @@ test.describe('Timing editor', () => {
     await expect(page.getByTestId('timing-editor')).toHaveCount(0);
     const lyrics = await page.evaluate(() => window.__afterglowTest!.lyrics());
     expect(lyrics.origin).toBe('imported');
-    expect(lyrics.lines).toBe(2); // only timed lines play
+    expect(lyrics.lines).toBe(3); // two tapped lines, and the one whose first word was tapped
   });
 });
 

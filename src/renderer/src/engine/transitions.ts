@@ -19,7 +19,7 @@ export interface Box {
   h: number;
 }
 
-export type RevealAnchor = 'bottom-left' | 'top';
+export type RevealAnchor = 'bottom' | 'bottom-left' | 'top';
 
 /**
  * `clip-path` that shows `shown` of an element whose full size is `full`, anchored at a corner
@@ -37,6 +37,10 @@ export function revealClip(
   if (anchor === 'top') {
     if (cutY <= 0.5) return '';
     return `inset(0 0 ${cutY.toFixed(1)}px 0 round ${r})`;
+  }
+  if (anchor === 'bottom') {
+    if (cutY <= 0.5) return '';
+    return `inset(${cutY.toFixed(1)}px 0 0 0 round ${r})`;
   }
   return `inset(${cutY.toFixed(1)}px ${cutX.toFixed(1)}px 0 ${(-bleed).toFixed(0)}px round ${r})`;
 }

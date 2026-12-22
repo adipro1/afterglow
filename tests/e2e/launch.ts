@@ -7,7 +7,11 @@ import { join, resolve } from 'node:path';
 export const root = resolve(__dirname, '../..');
 export const shots = join(root, 'test-results', 'screens');
 
-export async function launch(size = { width: 1440, height: 900 }) {
+export async function launch(
+  size = { width: 1440, height: 900 },
+  /** Pass the same folder twice to test what survives a restart. */
+  userData = mkdtempSync(join(tmpdir(), 'afterglow-e2e-')),
+) {
   mkdirSync(shots, { recursive: true });
   const app: ElectronApplication = await electron.launch({
     args: [root],
@@ -16,7 +20,7 @@ export async function launch(size = { width: 1440, height: 900 }) {
       ...process.env,
       AFTERGLOW_TEST: '1',
       // Fresh, throwaway app-data so tests never read or write the owner's settings.
-      AFTERGLOW_USER_DATA: mkdtempSync(join(tmpdir(), 'afterglow-e2e-')),
+      AFTERGLOW_USER_DATA: userData,
     },
   });
   const page: Page = await app.firstWindow();

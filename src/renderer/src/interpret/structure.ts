@@ -1,5 +1,6 @@
 import type { LyricLine } from '@shared/lyrics';
 import type { SectionKind } from '@shared/interpretation';
+import { tokenize } from '@/lyrics/words';
 
 /**
  * Structure pass: split a song into sections (intro, verses, choruses, bridge, outro,
@@ -33,16 +34,18 @@ export interface RawSection {
 
 /** Lowercase words without punctuation (apostrophes dropped: "don't" → "dont"). */
 export const normWords = (s: string): string[] =>
-  s
-    .toLowerCase()
-    .replace(/['’]/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
-    .filter(Boolean);
+  tokenize(
+    s
+      .toLowerCase()
+      .replace(/['’]/g, '')
+      .replace(/[^\p{L}\p{N}\p{M}\s]/gu, ' '),
+  );
 
 /** Overlap of two word lists as a share of the longer one (order-insensitive, counts repeats). */
 export function lineSimilarity(a: readonly string[], b: readonly string[]): number {
   if (!a.length || !b.length) return 0;
+  // Lines of very different length can't be the same line (and most pairs end here).
+  if (Math.min(a.length, b.length) / Math.max(a.length, b.length) < 0.5) return 0;
   const counts = new Map<string, number>();
   for (const w of a) counts.set(w, (counts.get(w) ?? 0) + 1);
   let shared = 0;
@@ -54,6 +57,42 @@ export function lineSimilarity(a: readonly string[], b: readonly string[]): numb
     }
   }
   return shared / Math.max(a.length, b.length);
+}
+
+/**
+ * Gives every line a number, the same one for lines that are (nearly) the same words: each line
+ * joins the first line it resembles. Two similar lines share most of their words, so at least one
+ * of a line's few rarest words must be shared: only those are compared, which keeps even
+ * thousands of lines quick.
+ */
+function sameLines(words: readonly string[][]): number[] {
+  const count = new Map<string, number>();
+  for (const w of words) for (const x of new Set(w)) count.set(x, (count.get(x) ?? 0) + 1);
+  const ids = new Map<string, number>();
+  const firsts: string[][] = [];
+  const withWord = new Map<string, number[]>();
+  return words.map((w) => {
+    const key = w.join(' ');
+    const known = ids.get(key);
+    if (known !== undefined) return known;
+    const rare = [...w].sort((a, b) => count.get(a)! - count.get(b)!);
+    const need = w.length - Math.ceil(w.length * STRUCTURE.lineSimilarity) + 1;
+    const near = new Set(rare.slice(0, need).flatMap((x) => withWord.get(x) ?? []));
+    for (const id of near) {
+      if (lineSimilarity(w, firsts[id]!) >= STRUCTURE.lineSimilarity) {
+        ids.set(key, id);
+        return id;
+      }
+    }
+    const id = firsts.push(w) - 1;
+    ids.set(key, id);
+    for (const x of new Set(w)) {
+      const at = withWord.get(x);
+      if (at) at.push(id);
+      else withWord.set(x, [id]);
+    }
+    return id;
+  });
 }
 
 /** Every word of `part` appears in `whole` — "Never read" is a fragment of "Delivered, but never read". */
@@ -97,15 +136,20 @@ export function analyseStructure(
     }
   }
 
-  // Which lines recur somewhere outside their own block?
-  const blockOf = (i: number) => blocks.findIndex((b) => i >= b.from && i < b.to);
+  // Which lines are the same line, sung again?
+  const idOf = sameLines(words);
+
+  // Which lines recur somewhere outside their own block? (Lines without words never do.)
+  const blockIndex = new Int32Array(n);
+  blocks.forEach((b, k) => blockIndex.fill(k, b.from, b.to));
+  const firstBlock = new Map<number, number>();
+  const lastBlock = new Map<number, number>();
+  idOf.forEach((id, i) => {
+    if (!firstBlock.has(id)) firstBlock.set(id, blockIndex[i]!);
+    lastBlock.set(id, blockIndex[i]!);
+  });
   const recursElsewhere = (i: number) =>
-    words.some(
-      (w, j) =>
-        j !== i &&
-        blockOf(j) !== blockOf(i) &&
-        lineSimilarity(words[i]!, w) >= STRUCTURE.lineSimilarity,
-    );
+    words[i]!.length > 0 && firstBlock.get(idOf[i]!) !== lastBlock.get(idOf[i]!);
 
   // 2) Carve long blocks where a recurring run (a chorus with no pause before it) begins or ends.
   blocks = blocks.flatMap((b) => {
@@ -129,14 +173,8 @@ export function analyseStructure(
     const [s, l] = a.to - a.from <= b.to - b.from ? [a, b] : [b, a];
     if ((s.to - s.from) / (l.to - l.from) < 0.5) return 0;
     let hit = 0;
-    for (let i = s.from; i < s.to; i++) {
-      for (let j = l.from; j < l.to; j++) {
-        if (lineSimilarity(words[i]!, words[j]!) >= STRUCTURE.lineSimilarity) {
-          hit++;
-          break;
-        }
-      }
-    }
+    const there = new Set(idOf.slice(l.from, l.to));
+    for (let i = s.from; i < s.to; i++) if (words[i]!.length && there.has(idOf[i]!)) hit++;
     return hit / (s.to - s.from);
   };
   const groupOf = blocks.map((_, i) => i);
@@ -155,9 +193,12 @@ export function analyseStructure(
     let s = ids.length * 2;
     for (const id of ids) {
       const b = blocks[id]!;
+      const heard = new Map<number, number>();
       for (let i = b.from; i < b.to; i++) {
-        for (let j = i + 1; j < b.to; j++) {
-          if (lineSimilarity(words[i]!, words[j]!) >= STRUCTURE.lineSimilarity) s += 0.5;
+        if (words[i]!.length) {
+          const before = heard.get(idOf[i]!) ?? 0;
+          s += 0.5 * before; // one half for every earlier line like it
+          heard.set(idOf[i]!, before + 1);
         }
         if (titleWords.length && titleWords.every((w) => words[i]!.includes(w))) s += 0.75;
       }

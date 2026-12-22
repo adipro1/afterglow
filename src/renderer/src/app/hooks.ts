@@ -3,8 +3,11 @@ import type { WindowState } from '@shared/ipc';
 import { runtime } from '@/state/playback';
 import { isControllable } from '@/playback/types';
 import { useDirector } from '@/director/store';
-import { editor } from '@/lyrics/editor-store';
+import { openTimingEditor, toggleLyrics } from './timing';
 import { useScene } from '@/state/scene';
+import { registry } from '@/visualizations/registry';
+import { toast } from './toast-store';
+import { skipTrack } from './transport';
 import { useUi } from './ui';
 
 const initialWindowState: WindowState = {
@@ -52,6 +55,16 @@ export function useIdle(ms: number, enabled: boolean): boolean {
   return enabled && idle;
 }
 
+export function useWindowWidth(): number {
+  const [w, setW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const on = () => setW(window.innerWidth);
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  return w;
+}
+
 /** Global keyboard shortcuts. */
 export function useShortcuts(isFullScreen: boolean): void {
   useEffect(() => {
@@ -59,6 +72,11 @@ export function useShortcuts(isFullScreen: boolean): void {
       if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      // A focused button is pressed with Space or Enter, as everywhere else in Windows.
+      if ((e.key === ' ' || e.key === 'Enter') && target?.closest('button, [role="button"]'))
+        return;
+      // The list of shortcuts is in front of everything: only closing it works.
+      if (useUi.getState().shortcuts && e.key !== 'Escape' && e.key !== '?') return;
       const src = runtime.source;
       switch (e.key) {
         case 'F11':
@@ -68,7 +86,9 @@ export function useShortcuts(isFullScreen: boolean): void {
           windowCommand('toggle-fullscreen');
           return;
         case 'Escape':
-          if (isFullScreen) windowCommand('toggle-fullscreen');
+          if (useUi.getState().shortcuts) useUi.setState({ shortcuts: false });
+          else if (useUi.getState().lyricsPanel) useUi.getState().toggleLyricsPanel(false);
+          else if (isFullScreen) windowCommand('toggle-fullscreen');
           return;
         case 'v':
         case 'V':
@@ -87,16 +107,19 @@ export function useShortcuts(isFullScreen: boolean): void {
           return;
         case 'x':
         case 'X':
-          useDirector.getState().skip(useScene.getState().sceneId);
+          if (useDirector.getState().skip(useScene.getState().sceneId, registry.length))
+            toast('Every scene was skipped here, so they are all back.');
+          return;
+        case '?':
+          useUi.setState((s) => ({ shortcuts: !s.shortcuts }));
           return;
         case 'l':
         case 'L':
-          useUi.getState().toggleLyricsPanel();
+          toggleLyrics();
           return;
         case 't':
         case 'T':
-          useUi.getState().toggleLyricsPanel(false);
-          editor.openForCurrent();
+          openTimingEditor();
           return;
       }
       if (!isControllable(src)) return;
@@ -114,11 +137,11 @@ export function useShortcuts(isFullScreen: boolean): void {
           break;
         case 'n':
         case 'N':
-          src.next?.();
+          skipTrack(1);
           break;
         case 'p':
         case 'P':
-          src.previous?.();
+          skipTrack(-1);
           break;
       }
     };

@@ -1,5 +1,6 @@
 import type { LyricLine, LyricWord, LyricsDocument } from '@shared/lyrics';
 import { hash01 } from '@/animation/easing';
+import { distributeWords, joinWords } from '@/lyrics/words';
 
 /**
  * Conversation planning — turns timed lyrics into a believable message thread.
@@ -63,7 +64,7 @@ export const PLAN = {
 const norm = (s: string) =>
   s
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/[^\p{L}\p{N}\p{M}\s]/gu, '')
     .trim();
 
 /** Fictional local time for a song position — a night-time clock seeded per track. */
@@ -78,14 +79,8 @@ export function clockLabel(ms: number, seed: number): string {
 
 function wordsOf(line: LyricLine): LyricWord[] {
   if (line.words?.length) return line.words;
-  // Line-synced lyrics: spread words evenly so typing/reveal still has a rhythm.
-  const tokens = line.text.split(/\s+/).filter(Boolean);
-  const span = Math.max(1, line.endMs - line.startMs) * 0.9;
-  return tokens.map((text, i) => ({
-    text,
-    startMs: Math.round(line.startMs + (span * i) / tokens.length),
-    endMs: Math.round(line.startMs + (span * (i + 1)) / tokens.length),
-  }));
+  // Line-synced lyrics: spread the words out so typing and reveal still have a rhythm.
+  return distributeWords(line.text, line.startMs, line.endMs);
 }
 
 export function planConversation(doc: Pick<LyricsDocument, 'lines'>, seed = 0): ConversationPlan {
@@ -236,7 +231,7 @@ export function composeAt(plan: ConversationPlan, t: number): ComposeState | nul
       const sung = m.words.filter((w) => w.startMs <= t);
       const cur = sung.at(-1);
       const wp = cur ? Math.min(1, (t - cur.startMs) / Math.max(1, cur.endMs - cur.startMs)) : 0;
-      return { message: m, typed: sung.map((w) => w.text).join(' '), wordProgress: wp };
+      return { message: m, typed: joinWords(sung), wordProgress: wp };
     }
     if (m.composeFrom > t) break;
   }

@@ -25,6 +25,8 @@ class Ticker {
   private filled = 0;
   private frameNow = 0;
   private inFrame = false;
+  /** Subscribers that have already failed (reported once, not 60 times a second). */
+  private failing = new WeakSet<Subscriber>();
 
   /**
    * The timestamp of the frame being drawn. Everything animated in one frame must sample time at
@@ -50,20 +52,30 @@ class Ticker {
     this.frameNow = this.last;
     let prev = this.last;
     const loop = (now: number) => {
+      // Ask for the next frame first: whatever happens in this one, the show goes on.
+      this.raf = requestAnimationFrame(loop);
       const dt = Math.min(64, now - this.last);
       this.last = now;
       const info = { now, dt };
       const t0 = performance.now();
       this.frameNow = now;
       this.inFrame = true;
-      for (const s of this.subs) s(info);
+      for (const s of this.subs) {
+        try {
+          s(info);
+        } catch (err) {
+          if (!this.failing.has(s)) {
+            this.failing.add(s);
+            console.error('[ticker] a frame callback failed', err);
+          }
+        }
+      }
       this.inFrame = false;
       this.intervals[this.cursor] = now - prev;
       this.work[this.cursor] = performance.now() - t0;
       this.cursor = (this.cursor + 1) % this.intervals.length;
       this.filled = Math.min(this.filled + 1, this.intervals.length);
       prev = now;
-      this.raf = requestAnimationFrame(loop);
     };
     this.raf = requestAnimationFrame(loop);
   }

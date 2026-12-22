@@ -1,3 +1,4 @@
+import { isReducedMotion } from './reduced';
 import { ticker } from './ticker';
 
 /**
@@ -8,7 +9,7 @@ let frozenAt: number | null = null;
 
 export const ambient = {
   now(): number {
-    return frozenAt ?? ticker.now();
+    return frozenAt ?? (isReducedMotion() ? 0 : ticker.now());
   },
   freeze(at = 0): void {
     frozenAt = at;

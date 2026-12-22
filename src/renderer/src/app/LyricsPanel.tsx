@@ -3,14 +3,15 @@ import type { SectionPlan } from '@shared/interpretation';
 import { EdgePanel } from '@/design/EdgePanel';
 import { Icon } from '@/design/Icon';
 import { useDirector } from '@/director/store';
-import { editor } from '@/lyrics/editor-store';
 import { backToDemo, importLyricsFile, openAudioFiles, type ImportResult } from '@/lyrics/importer';
-import { toLrc } from '@/lyrics/formats';
 import { lyricsLibrary } from '@/lyrics/library';
-import { runtime, usePlayback } from '@/state/playback';
+import { usePlayback } from '@/state/playback';
 import { findEntry } from '@/visualizations/registry';
 import { formatTime } from './format';
+import { openTimingEditor } from './timing';
+import { exportLyrics } from './export-lyrics';
 import { toast } from './toast-store';
+import { seekTo } from './transport';
 import { useUi } from './ui';
 import './panels.css';
 
@@ -30,14 +31,49 @@ function sceneName(sceneId: string, variation: string): string {
   return meta.variations.length > 1 && v ? `${meta.name} · ${v.name}` : meta.name;
 }
 
+async function undoImport(trackKey: string) {
+  try {
+    if (await lyricsLibrary.restorePrevious(trackKey)) toast('Your earlier lyrics are back.');
+  } catch {
+    toast('Your earlier lyrics couldn’t be restored.', 'error');
+  }
+}
+
+async function removeLyrics(trackKey: string) {
+  try {
+    const removed = await lyricsLibrary.remove(trackKey);
+    toast(
+      'Your lyrics for this song were removed.',
+      'info',
+      null,
+      removed
+        ? {
+            label: 'Undo',
+            run: () =>
+              void lyricsLibrary
+                .restore(removed)
+                .catch(() => toast('Your lyrics couldn’t be put back.', 'error')),
+          }
+        : null,
+    );
+  } catch {
+    toast('Your lyrics couldn’t be removed.', 'error');
+  }
+}
+
 /** Report an import to the user: one line, plus any warnings as detail. */
 export function report(r: ImportResult): void {
+  if (r.superseded) return;
   toast(
     r.message,
     r.ok ? (r.warnings.length ? 'warning' : 'success') : 'error',
     r.warnings.join(' ') || null,
+    r.replacedFor ? { label: 'Undo', run: () => void undoImport(r.replacedFor!) } : null,
   );
 }
+
+export const reportSkipped = (name: string) =>
+  toast(`"${name}" can’t be played, so it was skipped.`, 'warning');
 
 export function LyricsPanel() {
   const open = useUi((s) => s.lyricsPanel);
@@ -53,38 +89,30 @@ export function LyricsPanel() {
   const lyricInput = useRef<HTMLInputElement>(null);
   const audioInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const hasPrevious = !!(track && origin === 'imported' && lyricsLibrary.get(track.key)?.previous);
 
   const onLyricFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setBusy(true);
-    report(await importLyricsFile(file));
-    setBusy(false);
+    try {
+      report(await importLyricsFile(file));
+    } finally {
+      setBusy(false);
+    }
   };
   const onAudioFiles = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = [...(e.target.files ?? [])];
     e.target.value = '';
     if (!files.length) return;
     setBusy(true);
-    report(await openAudioFiles(files));
-    setBusy(false);
+    try {
+      report(await openAudioFiles(files, reportSkipped));
+    } finally {
+      setBusy(false);
+    }
   };
-  const exportLrc = async () => {
-    if (!lyrics || !track) return;
-    const text = toLrc(lyrics, {
-      title: track.title,
-      artist: track.artists.join(', '),
-      album: track.album,
-      lengthMs: track.durationMs,
-    });
-    const saved = await window.afterglow?.lyrics.export({
-      fileName: `${track.artists[0] ?? 'Lyrics'} - ${track.title}.lrc`,
-      text,
-    });
-    if (saved) toast('Lyrics exported.', 'success');
-  };
-
   const cueFor = (i: number) => plan?.cues.find((c) => c.sections.includes(i));
 
   return (
@@ -93,6 +121,9 @@ export function LyricsPanel() {
       intensity="quiet"
       radius={14}
       data-testid="lyrics-panel"
+      role="region"
+      aria-label="Lyrics"
+      inert={!open}
     >
       <div className="side-panel__head">
         <span className="caps">Lyrics</span>
@@ -136,28 +167,26 @@ export function LyricsPanel() {
             <button
               className="btn"
               disabled={!track}
-              onClick={() => {
-                useUi.getState().toggleLyricsPanel(false);
-                editor.openForCurrent();
-              }}
+              onClick={openTimingEditor}
               data-testid="open-editor"
             >
               <Icon name="tap" size={14} /> {lyrics?.lines.length ? 'Adjust timing' : 'Time lyrics'}
             </button>
             {lyrics && lyrics.lines.length > 0 && window.afterglow && (
-              <button className="btn btn--quiet" onClick={() => void exportLrc()}>
+              <button
+                className="btn btn--quiet"
+                onClick={() => track && void exportLyrics(track, lyrics)}
+              >
                 Export .lrc
               </button>
             )}
+            {hasPrevious && (
+              <button className="btn btn--quiet" onClick={() => void undoImport(track.key)}>
+                Previous version
+              </button>
+            )}
             {origin === 'imported' && track && (
-              <button
-                className="btn btn--quiet"
-                onClick={() =>
-                  void lyricsLibrary
-                    .remove(track.key)
-                    .then(() => toast('Your lyrics for this song were removed.'))
-                }
-              >
+              <button className="btn btn--quiet" onClick={() => void removeLyrics(track.key)}>
                 Remove mine
               </button>
             )}
@@ -195,6 +224,7 @@ export function LyricsPanel() {
               <div className="seg" role="group" aria-label="Director">
                 <button
                   className={mode === 'auto' ? 'is-on' : ''}
+                  aria-pressed={mode === 'auto'}
                   onClick={() => useDirector.getState().setMode('auto')}
                   data-testid="director-auto"
                 >
@@ -202,6 +232,7 @@ export function LyricsPanel() {
                 </button>
                 <button
                   className={mode === 'manual' ? 'is-on' : ''}
+                  aria-pressed={mode === 'manual'}
                   onClick={() => useDirector.getState().setMode('manual')}
                 >
                   Manual
@@ -213,31 +244,35 @@ export function LyricsPanel() {
                 const cue = cueFor(s.index);
                 const starts = cue && cue.sections[0] === s.index;
                 return (
-                  <li
-                    key={s.index}
-                    className={`song-map__row ${s.index === sectionIndex ? 'is-now' : ''}`}
-                    data-kind={s.kind}
-                    onClick={() => {
-                      const src = runtime.source;
-                      if ('seek' in src && typeof src.seek === 'function') src.seek(s.startMs);
-                    }}
-                  >
-                    <span className="song-map__time tabular">{formatTime(s.startMs)}</span>
-                    <span className="song-map__kind">{kindLabel(s)}</span>
-                    <span className="song-map__what">
-                      {s.themes
-                        .slice(0, 2)
-                        .map((t) => t.id)
-                        .join(', ') || '—'}
-                      <em> · {s.mood.label}</em>
-                    </span>
-                    <span className="song-map__scene">
-                      {starts && cue ? sceneName(cue.sceneId, cue.variation) : ''}
-                    </span>
+                  <li key={s.index}>
+                    <button
+                      className={`song-map__row ${s.index === sectionIndex ? 'is-now' : ''}`}
+                      data-kind={s.kind}
+                      aria-current={s.index === sectionIndex ? 'true' : undefined}
+                      onClick={() => seekTo(s.startMs)}
+                    >
+                      <span className="song-map__time tabular">{formatTime(s.startMs)}</span>
+                      <span className="song-map__kind">{kindLabel(s)}</span>
+                      <span className="song-map__what">
+                        {s.themes
+                          .slice(0, 2)
+                          .map((t) => t.id)
+                          .join(', ') || '—'}
+                        <em> · {s.mood.label}</em>
+                      </span>
+                      <span className="song-map__scene">
+                        {starts && cue ? sceneName(cue.sceneId, cue.variation) : ''}
+                      </span>
+                    </button>
                   </li>
                 );
               })}
             </ol>
+            {interp.sections.every((x) => !x.themes.length) && (
+              <p className="lp-hint">
+                Themes are only recognised in English for now. Scenes follow the song’s shape.
+              </p>
+            )}
             <p className="lp-hint">
               <b>S</b> / <b>V</b> pick a scene yourself · <b>A</b> director on/off · <b>X</b> skip
               this scene here

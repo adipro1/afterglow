@@ -76,6 +76,9 @@ export function scoreScene(
     if (at >= 0) fit += t.weight * (1 - 0.06 * at);
   }
   let score = Math.min(1.2, fit / total);
+  // Nothing recognised in the words (another language, or plain ones): let the song's shape lead,
+  // so choruses still get their own scene instead of the whole song sitting in one.
+  if (!s.themes.length) score = (s.kind === 'chorus') === !meta.baseline ? 0.6 : 0.2;
   if (meta.baseline) score = Math.max(score, 0.3);
 
   if (meta.moods?.includes(s.mood.label)) score += 0.12;

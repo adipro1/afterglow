@@ -1,10 +1,9 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, type RefObject } from 'react';
 import { Artwork } from '@/design/Artwork';
 import { Icon } from '@/design/Icon';
 import {
   Rig,
   Words,
-  applyTyping,
   clamp,
   enter,
   flowStack,
@@ -17,6 +16,7 @@ import {
   setStyle,
   setText,
   setTransform,
+  sectionLift,
   shake,
   smoothstep,
   springs,
@@ -27,7 +27,7 @@ import {
 import { formatTime } from '@/app/format';
 import type { SceneProps } from '../types';
 import { applySungWords } from './Bubble';
-import { clockLabel, composeAt, type ConversationPlan, type PlannedMessage } from './plan';
+import { clockLabel, type ConversationPlan, type PlannedMessage } from './plan';
 import type { ConversationStructure } from './useConversation';
 
 /** Notifications fully shown before older ones tuck into the pile behind. */
@@ -50,13 +50,21 @@ const MONTHS = [
   'December',
 ];
 
+/** When a card appears: a line you send is there from its first word, being written. */
+const claimAt = (m: PlannedMessage) => m.composeFrom ?? m.appearAt;
+
+/** "now", then how long ago in steps of five seconds (a ticking second would draw the eye). */
+const ageLabel = (ms: number) =>
+  ms < 5000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 5000) * 5}s ago` : '1m ago';
+
 /** How lit the screen is: it wakes on each arrival and fades back down, like a real phone. */
 function screenWake(plan: ConversationPlan, t: number): number {
   // Music starting wakes the phone too; it dozes off again if nothing arrives.
   let wake = Math.max(0.1, pulse(t, 0, 500, 5000, 5000));
   for (const m of plan.messages) {
-    if (m.appearAt > t) break;
-    wake = Math.max(wake, pulse(t, m.appearAt, 260, 3500, 5500));
+    if (claimAt(m) > t) break;
+    const from = claimAt(m);
+    wake = Math.max(wake, pulse(t, from, 260, Math.max(3500, m.endMs - from), 5500));
   }
   return wake;
 }
@@ -74,26 +82,27 @@ export function Lockscreen({
   plan,
   structure,
   seed,
+  interpretation,
 }: SceneProps & { plan: ConversationPlan; structure: ConversationStructure }) {
   const cards = useMemo(() => {
     const from = Math.max(0, structure.landed - KEEP + 1);
-    return plan.messages.slice(from, structure.landed + 1).reverse(); // newest first
-  }, [plan, structure.landed]);
+    const list = plan.messages.slice(from, structure.landed + 1);
+    const writing = plan.messages.find((m) => m.id === structure.composeId);
+    if (writing && !list.includes(writing)) list.push(writing);
+    return list.reverse(); // newest first
+  }, [plan, structure.landed, structure.composeId]);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const whenRefs = useRef(new Map<string, HTMLElement>());
   const phoneRef = useRef<HTMLDivElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const wallRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const clockRef = useRef<HTMLDivElement>(null);
   const floorRef = useRef<HTMLDivElement>(null);
-  const replyRef = useRef<HTMLDivElement>(null);
-  const replyTextRef = useRef<HTMLSpanElement>(null);
-  const caretRef = useRef<HTMLSpanElement>(null);
   const playerRef = useRef<HTMLDivElement>(null);
   const fillRef = useRef<HTMLDivElement>(null);
   const elapsedRef = useRef<HTMLSpanElement>(null);
-  const lastReply = useRef('');
 
   const date = useMemo(() => {
     const d = Math.floor(hash01(seed, 21) * 7);
@@ -110,13 +119,14 @@ export function Lockscreen({
     // ── Notifications: newest on top, older ones slide down; beyond VISIBLE they tuck into a
     //    pile behind, peeking out as thin layered edges. The stack makes room in step with the
     //    arriving card (same spring), so they never overlap.
-    const arrive = (m: PlannedMessage) => enter(t, m.appearAt, springs.land);
+    const arrive = (m: PlannedMessage) => enter(t, claimAt(m), springs.land);
     const height = (m: PlannedMessage) => sizes.current.get(m.id)?.h ?? 0;
     const slots = flowStack(cards, {
       size: (m) => height(m) + GAP,
       presence: arrive,
       occupies: (_, depth) => depth <= VISIBLE - 1,
     });
+    let cap = Infinity;
     cards.forEach((m, rank) => {
       const el = els.current.get(m.id);
       if (!el) return;
@@ -126,7 +136,7 @@ export function Lockscreen({
       const tuck = Math.min(piled, 1);
       const pileIndex = Math.min(piled, 2.2);
       const scale = (1 - pileIndex * 0.05) * mix(0.9, 1, s);
-      const opacity = ramp(t, m.appearAt, 40) * (1 - smoothstep(1.4, 2.2, piled));
+      const opacity = ramp(t, claimAt(m), 40) * (1 - smoothstep(1.4, 2.2, piled));
       // Once tucked, a card hides behind the one above, showing only a sliver of its edge.
       const pileY = -tuck * (h + GAP) + pileIndex * 9;
       setTransform(el, transform({ y: y + pileY, scale }));
@@ -134,13 +144,26 @@ export function Lockscreen({
       // never covers the card beneath it (or the player above). Clip is in pre-scale pixels.
       const room = Math.max(0, (h + GAP) * s - GAP) / scale;
       const unfolding = rank === 0 && h > 0;
+      // A piled card shows no more than the cards in front of it cover, or a tall one would stick
+      // out above them.
+      if (piled > 0 && rank > 0) cap = Math.min(cap, height(cards[rank - 1]!));
       const clip = unfolding
         ? revealClip({ w: 0, h }, { w: 0, h: room }, { anchor: 'top', radius: '6cqw' })
-        : '';
+        : revealClip(
+            { w: 0, h },
+            { w: 0, h: mix(h, Math.min(h, cap), tuck) },
+            { anchor: 'bottom', radius: '6cqw' },
+          );
       setStyle(el, 'clipPath', clip);
       // While half-unfolded it is still faint, so cut-off text never reads as a glitch.
       const shownFrac = unfolding ? Math.min(1, room / h) : 1;
+      // The card being sung is the bright one.
+      // (Its content dims, never the card itself: cards behind must not show through.)
+      const older = 1 - 0.45 * smoothstep(0.3, 1.6, depth);
+      setStyle(el, '--ink', (older * (1 - smoothstep(0.1, 0.6, piled))).toFixed(2));
       setStyle(el, 'opacity', (opacity * smoothstep(0.15, 0.8, shownFrac)).toFixed(3));
+      if (m.side === 'out') setData(el, 'sent', t >= m.appearAt ? '1' : '0');
+      else setText(whenRefs.current.get(m.id) ?? null, ageLabel(t - m.appearAt));
       setStyle(el, 'visibility', opacity < 0.002 ? 'hidden' : 'visible');
       setStyle(el, 'zIndex', String(100 - rank));
       // Piled cards dim slightly, like the real stack.
@@ -157,7 +180,21 @@ export function Lockscreen({
     setStyle(floorRef.current, 'opacity', (0.28 + wake * 0.72).toFixed(3));
 
     const b = buzz(plan, structure.landed, t);
-    setTransform(phoneRef.current, transform({ x: b.x, rotateZ: b.rot }));
+    // The camera starts on the whole lock screen and leans in once lines arrive; it moves a
+    // little closer whenever the song lifts.
+    const first = plan.messages[0];
+    const close = first ? enter(t, claimAt(first) - 500, springs.camera) : 0;
+    const lift = sectionLift(interpretation, t);
+    setTransform(
+      phoneRef.current,
+      transform({
+        x: b.x,
+        // The top edge stays in the frame, also when the camera moves closer.
+        y: `${((2.5 * lift - 4.6) * close).toFixed(3)}%`,
+        rotateZ: b.rot,
+        scale: mix(0.86, 1, close) + 0.05 * lift * close,
+      }),
+    );
 
     setText(clockRef.current, clockLabel(t, seed).replace(/ (AM|PM)$/, ''));
 
@@ -166,30 +203,18 @@ export function Lockscreen({
     setText(elapsedRef.current, formatTime(t));
     // It steps back a little while the conversation is busy, like a widget losing focus.
     const oldest = cards[cards.length - 1];
-    const busy = oldest ? enter(t, oldest.appearAt, springs.settle) : 0;
+    const busy = oldest ? enter(t, claimAt(oldest), springs.settle) : 0;
     setStyle(playerRef.current, 'opacity', (1 - 0.35 * busy).toFixed(3));
-
-    // ── Outgoing lines are typed as a quick reply at the bottom; the last words stay while
-    //    the field fades away after sending.
-    const c = composeAt(plan, t);
-    applyTyping(
-      replyTextRef.current,
-      caretRef.current,
-      { text: c?.typed ?? null, arriving: !!c && c.wordProgress < 0.6 },
-      t,
-      lastReply,
-    );
-    setData(replyRef.current, 'open', c ? '1' : '0');
   });
 
-  const contact = track?.artists[0] ?? 'Unknown';
+  const contact = track?.artists[0] ?? '';
 
   return (
     <div className="msg-lock">
       <div className="msg-lock__floor" ref={floorRef} aria-hidden />
       <Rig
         className="msg-lock__rig"
-        drift={{ rotX: 24, rotY: -7, rotZ: -9, ampY: 1.2, ampX: 0.8, ampLift: 3, phase: 0.7 }}
+        drift={{ rotX: 5, rotY: -8, rotZ: -1.5, ampY: 1.8, ampX: 0.9, ampLift: 3, phase: 0.7 }}
       >
         <div className="phone" ref={phoneRef} data-testid="messages-lockscreen">
           <div className="phone__screen">
@@ -218,15 +243,8 @@ export function Lockscreen({
               </div>
               <div className="lock-list" ref={listRef}>
                 {cards.map((m) => (
-                  <NotificationCard key={m.id} m={m} contact={contact} />
+                  <NotificationCard key={m.id} m={m} contact={contact} whenRefs={whenRefs} />
                 ))}
-              </div>
-              <div className="lock-reply" ref={replyRef} data-open="0">
-                <span className="lock-reply__text" ref={replyTextRef} />
-                <span className="lock-reply__caret" ref={caretRef} />
-                <span className="lock-reply__send">
-                  <Icon name="arrowUp" size={12} />
-                </span>
               </div>
               <div className="phone__home" aria-hidden />
             </div>
@@ -239,7 +257,15 @@ export function Lockscreen({
   );
 }
 
-function NotificationCard({ m, contact }: { m: PlannedMessage; contact: string }) {
+function NotificationCard({
+  m,
+  contact,
+  whenRefs,
+}: {
+  m: PlannedMessage;
+  contact: string;
+  whenRefs: RefObject<Map<string, HTMLElement>>;
+}) {
   const out = m.side === 'out';
   return (
     <div className={`lock-card ${out ? 'is-out' : ''}`} data-card={m.id}>
@@ -249,10 +275,23 @@ function NotificationCard({ m, contact }: { m: PlannedMessage; contact: string }
       <div className="lock-card__main">
         <div className="lock-card__row">
           <span className="lock-card__who">{out ? 'You' : contact}</span>
-          <span className="lock-card__when">{out ? 'Delivered' : 'now'}</span>
+          {out ? (
+            <span className="lock-card__when">
+              <span className="lock-card__writing">Writing…</span>
+              <span className="lock-card__sent">Delivered</span>
+            </span>
+          ) : (
+            <span
+              className="lock-card__when tabular"
+              ref={(el) => {
+                if (el) whenRefs.current.set(m.id, el);
+                return () => void whenRefs.current.delete(m.id);
+              }}
+            />
+          )}
         </div>
-        <div className="lock-card__text">
-          <Words words={m.words} wordClass="bw" attr="sung" initial={out ? '1' : '0'} />
+        <div className="lock-card__text" dir="auto">
+          <Words words={m.words} wordClass="bw" attr="sung" initial="0" />
         </div>
       </div>
     </div>

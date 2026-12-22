@@ -39,7 +39,7 @@
   gap: 10px;
   padding: 12px 10px 10px 18px;
   color: var(--text-lo);
-  font-size: 10px;
+  font-size: 11px;
 }
 .side-panel__head .caps {
   letter-spacing: 0.3em;
@@ -135,7 +135,7 @@
 }
 .lp-label {
   display: block;
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--text-lo);
   margin-bottom: 10px;
 }
@@ -176,6 +176,8 @@
 }
 .song-map__row {
   display: grid;
+  width: calc(100% + 16px);
+  text-align: left;
   grid-template-columns: 34px 78px 1fr;
   grid-template-rows: auto auto;
   column-gap: 8px;
@@ -195,7 +197,7 @@
 }
 .song-map__time {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-lo);
   padding-top: 1px;
 }
@@ -222,7 +224,7 @@
 }
 .song-map__scene {
   grid-column: 2 / 4;
-  font-size: 10.5px;
+  font-size: 11px;
   color: color-mix(in oklab, var(--edge-b), white 45%);
 }
 .song-map__scene:empty {
@@ -311,7 +313,7 @@
 .te-time {
   flex: none;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-lo);
 }
 .te-line.is-playing .te-time {
@@ -345,7 +347,7 @@
   color: var(--text-mid);
 }
 .te-offset .caps {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--text-lo);
   margin-right: 4px;
 }
@@ -369,7 +371,7 @@
   flex-wrap: wrap;
   gap: 4px 12px;
   padding: 10px 18px 0;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-lo);
 }
 kbd {
@@ -381,7 +383,7 @@ kbd {
   background: rgb(255 255 255 / 0.07);
   color: var(--text-mid);
   font-family: var(--font-ui);
-  font-size: 10px;
+  font-size: 11px;
   text-align: center;
 }
 .te-foot {
@@ -428,14 +430,16 @@ kbd {
 /* ───────── Toast ───────── */
 .toast {
   position: absolute;
-  top: calc(var(--titlebar-h) + 12px);
-  left: 50%;
+  /* In the title bar's strip, over the stage's half of the window: never on lyrics or panels. */
+  top: 7px;
+  left: calc((100% - var(--panel-w, 0px)) / 2);
   z-index: 30;
+  -webkit-app-region: no-drag;
   display: flex;
   gap: 10px;
   align-items: flex-start;
   max-width: min(560px, 70vw);
-  padding: 10px 16px 10px 13px;
+  padding: 7px 14px 7px 12px;
   border-radius: 10px;
   background: rgb(18 16 24 / 0.94);
   box-shadow:
@@ -451,6 +455,7 @@ kbd {
     transform var(--dur-slow) var(--ease-out-expo);
 }
 .toast.is-shown {
+  pointer-events: auto;
   opacity: 1;
   transform: translate(-50%, 0);
 }
@@ -507,4 +512,70 @@ kbd {
   margin-top: 6px;
   font-size: var(--fs-caption);
   color: var(--text-lo);
+}
+
+.toast__action {
+  flex: none;
+  height: 22px;
+  margin: -2px -6px -2px 2px;
+  color: var(--text-hi);
+  text-decoration: underline;
+  text-decoration-color: var(--edge-a);
+  text-underline-offset: 3px;
+}
+
+/* ───────── Shortcuts ───────── */
+.shortcuts {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  display: grid;
+  place-items: center;
+  background: rgb(4 3 6 / 0.7);
+}
+.shortcuts__card {
+  width: min(560px, 90vw);
+  padding: 24px 28px 26px;
+  border-radius: 14px;
+  background: rgb(13 12 17);
+  box-shadow: 0 0 0 1px var(--ink-line);
+}
+.shortcuts__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.shortcuts__sub {
+  margin: 20px 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.shortcuts dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px 28px;
+  margin: 0;
+  font-size: var(--fs-caption);
+}
+.shortcuts dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-mid);
+}
+.shortcuts dt {
+  order: 2;
+  white-space: nowrap;
+}
+.shortcuts dd {
+  margin: 0;
+}
+.te-away {
+  margin: 0;
+  padding: 0 18px 10px;
+  font-size: var(--fs-caption);
+  color: #f2c36b;
 }

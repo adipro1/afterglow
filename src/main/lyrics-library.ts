@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { StoredLyricsSchema, type StoredLyrics } from '@shared/ipc';
+import { writeAtomic } from './write-file';
 
 /**
  * The user's own lyrics (imported files and timing-editor work), one JSON file per song in the
@@ -11,6 +12,8 @@ import { StoredLyricsSchema, type StoredLyrics } from '@shared/ipc';
  */
 export class LyricsLibrary {
   private readonly dir: string;
+  /** Writes run one after another, so two quick saves can never mix. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(base = app.getPath('userData')) {
     this.dir = join(base, 'lyrics');
@@ -46,15 +49,23 @@ export class LyricsLibrary {
     return out;
   }
 
-  async save(entry: StoredLyrics): Promise<void> {
-    await fs.mkdir(this.dir, { recursive: true });
-    const file = this.fileFor(entry.doc.trackKey);
-    const tmp = `${file}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(entry), 'utf8');
-    await fs.rename(tmp, file);
+  save(entry: StoredLyrics): Promise<void> {
+    return this.enqueue(() => this.write(entry));
   }
 
-  async remove(trackKey: string): Promise<void> {
-    await fs.rm(this.fileFor(trackKey), { force: true });
+  remove(trackKey: string): Promise<void> {
+    return this.enqueue(() => fs.rm(this.fileFor(trackKey), { force: true }));
+  }
+
+  private enqueue<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(job);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async write(entry: StoredLyrics): Promise<void> {
+    await fs.mkdir(this.dir, { recursive: true });
+    const file = this.fileFor(entry.doc.trackKey);
+    await writeAtomic(file, JSON.stringify(entry));
   }
 }

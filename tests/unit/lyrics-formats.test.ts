@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decodeLyrics,
   detectFormat,
   parseLrc,
   parseLyricsFile,
@@ -116,10 +117,42 @@ describe('LRC', () => {
     expect(p.untimed).toEqual(['First words', 'Second words']);
   });
 
-  it('two lines on the same timestamp both survive with a visible duration', () => {
-    const p = parseLrc('[00:01.00]one\n[00:01.00]two');
-    expect(p.lines).toHaveLength(2);
-    for (const l of p.lines) expect(l.endMs).toBeGreaterThan(l.startMs);
+  it('joins two lines on one timestamp, so neither flashes past', () => {
+    const p = parseLrc('[00:01.00]one\n[00:01.00]two\n[00:05.00]three\n[00:09.00]four');
+    expect(p.lines.map((l) => l.text)).toEqual(['one two', 'three', 'four']);
+    expect(p.warnings).toEqual([]);
+  });
+
+  it('shows the original of a bilingual file and says so', () => {
+    const p = parseLrc(
+      [1, 5, 9, 13]
+        .map((s) => `[00:${s}.00]original ${s}\n[00:${s}.00]translation ${s}`)
+        .join('\n'),
+    );
+    expect(p.lines.map((l) => l.text)).toEqual([1, 5, 9, 13].map((s) => `original ${s}`));
+    expect(p.warnings.join()).toMatch(/translation/);
+  });
+
+  it('keeps the spacing the file wrote between timed words', () => {
+    const p = parseLrc('[00:01.00]<00:01.00>to<00:01.30>night <00:01.60>we <00:02.00>go');
+    expect(p.lines[0]!.text).toBe('tonight we go');
+    expect(p.lines[0]!.words!.map((w) => !!w.joined)).toEqual([false, true, false, false]);
+    const jp = parseLrc('[00:01.00]<00:01.00>君<00:01.30>を<00:01.60>待つ');
+    expect(jp.lines[0]!.text).toBe('君を待つ');
+    expect(parseLrc(toLrc({ sync: 'word', lines: jp.lines })).lines[0]!.text).toBe('君を待つ');
+  });
+
+  it('moves word times along when a line is repeated', () => {
+    const p = parseLrc('[00:01.00][00:11.00]<00:01.00>hey <00:01.50>you');
+    expect(p.lines.map((l) => l.words!.map((w) => w.startMs))).toEqual([
+      [1000, 1500],
+      [11000, 11500],
+    ]);
+  });
+
+  it('never sings a timed section label', () => {
+    const p = parseLrc('[00:01.00][Chorus]\n[00:02.00]hello there');
+    expect(p.lines.map((l) => l.text)).toEqual(['hello there']);
   });
 
   it('[length] caps the last line', () => {
@@ -178,11 +211,43 @@ describe('plain text and detection', () => {
     expect(detectFormat('a.LRC', '')).toBe('lrc');
     expect(detectFormat('a.srt', '')).toBe('srt');
     expect(detectFormat('a.vtt', '')).toBe('srt');
-    expect(detectFormat('a.txt', '[00:01.00]x')).toBe('text');
+    expect(detectFormat('a.txt', '[00:01.00]x')).toBe('lrc');
+    expect(detectFormat('a.txt', 'just words')).toBe('text');
     expect(detectFormat('clipboard', '[00:01.00]x')).toBe('lrc');
     expect(detectFormat('clipboard', '00:00:01,000 --> 00:00:02,000')).toBe('srt');
     expect(detectFormat('clipboard', 'just words')).toBe('text');
     expect(parseLyricsFile('x.lrc', '[00:01.00]hi').lines).toHaveLength(1);
+  });
+});
+
+describe('awkward files', () => {
+  it('drops section labels but never a real line', () => {
+    const p = parsePlainText(
+      '[Verse 1: Someone]\nBridge over quiet water\nChorus\n(Verse 2)\nHook me up',
+    );
+    expect(p.untimed).toEqual(['Bridge over quiet water', 'Hook me up']);
+  });
+
+  it('decodes subtitle entities and hides word timestamps', () => {
+    const p = parseSrt(
+      '1\n00:00:01,000 --> 00:00:02,000\nIt&#39;s &quot;fine&quot; <00:00:01.500>now &amp; then',
+    );
+    expect(p.lines[0]!.text).toBe('It\'s "fine" now & then');
+  });
+
+  it('reads UTF-8, UTF-16 and old Windows files', () => {
+    const utf16 = (s: string, bom: boolean) =>
+      new Uint8Array([
+        ...(bom ? [0xff, 0xfe] : []),
+        ...[...s].flatMap((c) => [c.charCodeAt(0) & 255, c.charCodeAt(0) >> 8]),
+      ]);
+    const line = '[00:01.00]caf\u00e9 at night';
+    expect(decodeLyrics(new TextEncoder().encode(line)).text).toBe(line);
+    expect(decodeLyrics(utf16(line, true)).text).toBe(line);
+    expect(decodeLyrics(utf16(line, false)).text).toBe(line);
+    const old = decodeLyrics(Uint8Array.from([...line].map((c) => c.charCodeAt(0))));
+    expect(old.text).toBe(line);
+    expect(old.warnings).toHaveLength(1);
   });
 });
 

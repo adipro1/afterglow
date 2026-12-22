@@ -14,7 +14,7 @@
   /* Text */
   --text-hi: #f4f1ec;
   --text-mid: #bdb7c2;
-  --text-lo: #7d7785;
+  --text-lo: #918b99;
   --text-ghost: rgb(244 241 236 / 0.2);
 
   /* Edge light */
@@ -32,7 +32,7 @@
   --font-condensed: 'Barlow Condensed', 'Arial Narrow', sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'Cascadia Mono', Consolas, monospace;
 
-  --fs-micro: 10.5px;
+  --fs-micro: 11px;
   --fs-caption: 12px;
   --fs-body: 14px;
   --track-caps: 0.22em;

@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import { EdgePanel } from '@/design/EdgePanel';
 import { Artwork } from '@/design/Artwork';
 import { Icon } from '@/design/Icon';
@@ -14,6 +14,7 @@ import {
   presence,
   ramp,
   revealClip,
+  sectionLift,
   setData,
   setOpacity,
   setStyle,
@@ -33,8 +34,6 @@ import type { ConversationStructure } from './useConversation';
 
 /** How many landed messages stay mounted (older ones have scrolled out of view). */
 const KEEP = 9;
-/** Distance (px) from a new bubble's resting place down to the compose field it rises from. */
-const RISE_PX = 52;
 /** Typing indicator size, until measured. */
 const TYPING_FALLBACK = { w: 62, h: 38 };
 
@@ -58,7 +57,12 @@ function buildItems(plan: ConversationPlan, s: ConversationStructure): Item[] {
     items.push({ kind: 'msg', key: m.id, m });
     if (m.side === 'out') {
       const nextOut = msgs.slice(i + 1).find((n) => n.side === 'out');
-      items.push({ kind: 'receipt', key: `rc:${m.id}`, m, hideAt: nextOut?.appearAt ?? Infinity });
+      items.push({
+        kind: 'receipt',
+        key: `rc:${m.id}`,
+        m,
+        hideAt: nextOut ? Math.max(m.appearAt + 600, nextOut.appearAt - 420) : Infinity,
+      });
     }
   }
   // The typing indicator for the next incoming message, or the one that just landed
@@ -89,7 +93,8 @@ function weight(it: Item, t: number): number {
     case 'receipt':
       return presence(t, it.m.appearAt + 240, it.hideAt, springs.glide);
     case 'typing':
-      return presence(t, it.m.typingFrom ?? 0, it.m.appearAt, springs.snap);
+      // It gives its space back exactly as fast as the message takes it, so nothing dips.
+      return presence(t, it.m.typingFrom ?? 0, it.m.appearAt, springs.snap, springs.glide);
   }
 }
 
@@ -109,6 +114,7 @@ export function Thread({
   plan,
   structure,
   seed,
+  interpretation,
 }: SceneProps & { plan: ConversationPlan; structure: ConversationStructure }) {
   const items = useMemo(() => buildItems(plan, structure), [plan, structure]);
   // The thread grows upward from the compose field: lay it out newest-first.
@@ -127,6 +133,7 @@ export function Thread({
   // Natural sizes of every item, tracked as they re-wrap or the window resizes.
   const { sizes, els } = useMeasure(scrollRef, 'item', [items]);
   const bodyH = useClientHeight(scrollRef);
+  const desk = useComposeGeometry(scrollRef, composeRef);
 
   useTicker(() => {
     const t = getTime();
@@ -145,8 +152,9 @@ export function Thread({
     stackOrder.forEach((it, i) => {
       const el = els.current.get(it.key);
       if (!el) return;
-      const { offset: y, presence: p } = slots[i]!;
+      const { offset: y, presence: p, depth } = slots[i]!;
       const size = sizes.current.get(it.key);
+      let extraX = 0;
       let extraY = 0;
       let scale = 1;
       let opacity = clamp(p * 1.6);
@@ -154,10 +162,18 @@ export function Thread({
         const m = it.m;
         const s = enter(t, m.appearAt, springs.land);
         if (m.side === 'out') {
-          // Sent: the bubble — text and all — lifts out of the compose field into place.
-          extraY = (1 - s) * RISE_PX;
-          scale = mix(0.92, 1, s);
-          opacity = ramp(t, m.appearAt, 60);
+          // Sent: the typed words themselves leave the field and travel to their place, and the
+          // bubble closes around them on the way.
+          const { textLeft, mid, width } = desk.current;
+          const skin = el.querySelector<HTMLElement>('.bubble__skin');
+          const pad = parseFloat(getPadding(el));
+          const restLeft = width - 6 - (size?.w ?? 0) + pad;
+          if (s < 1 && size) {
+            extraX = (1 - s) * (textLeft - restLeft);
+            extraY = (1 - s) * (mid + Math.min(size.h, 48) / 2);
+          }
+          setStyle(skin, 'opacity', ramp(t, m.appearAt, 170).toFixed(3));
+          opacity = 1;
         } else if (m.typingFrom !== null && size && size.w > 0) {
           // Received after typing: the typing bubble grows into the message.
           morph(el, t - m.appearAt, s, size, typingSize.current);
@@ -171,9 +187,10 @@ export function Thread({
         applyReaction(el, m, t);
       } else if (it.kind === 'typing') {
         const from = it.m.typingFrom ?? 0;
-        scale = mix(0.5, 1, enter(t, from, springs.pop));
+        // It waits a moment for the messages above to make room.
+        scale = mix(0.5, 1, enter(t, from + 110, springs.pop));
         // Gone the instant the real message takes its place.
-        opacity = ramp(t, from, 120) * (t >= it.m.appearAt ? 0 : 1);
+        opacity = ramp(t, from + 110, 120) * (t >= it.m.appearAt ? 0 : 1);
         applyTypingDots(el, t);
       } else if (it.kind === 'intro') {
         // Rest in the middle of the empty thread; get pushed up once messages fill it.
@@ -181,8 +198,15 @@ export function Thread({
         extraY = -Math.max(0, centre - y);
         opacity = 1;
       }
-      setTransform(el, transform({ y: -y + extraY, scaleX: scale, scaleY: scale }));
-      setOpacity(el, opacity);
+      setTransform(el, transform({ x: extraX, y: -y + extraY, scale }));
+      // The newest lines are the ones being sung: older ones step back, then dissolve as they
+      // near the top of the window.
+      const age = it.kind === 'intro' ? 0 : 0.5 * smoothstep(0.6, 3.4, depth);
+      const top = y + (size?.h ?? 0);
+      const room = bodyH.current - 86;
+      const leaving =
+        it.kind === 'intro' && y < 1 ? 0 : smoothstep(room * 0.72, room * 1.0, top - 8);
+      setOpacity(el, opacity * (1 - age) * (1 - leaving));
     });
 
     // ── Compose field: the outgoing line is typed as it's sung; on send the text leaves
@@ -207,29 +231,20 @@ export function Thread({
     setTransform(sendRef.current, `scale(${(1 + 0.16 * pulse).toFixed(3)})`);
     setData(sendRef.current, 'active', c || (sent && lastAge < 300) ? '1' : '0');
     const k = nudge(lastAge, 160) * (sent ? 1 : 0.5);
-    setTransform(kickRef.current, transform({ y: -2.2 * k, scale: 1 + 0.0035 * k }));
+    setTransform(
+      kickRef.current,
+      transform({ y: -2.2 * k, scale: 1 + 0.0035 * k + 0.045 * sectionLift(interpretation, t) }),
+    );
     setStyle(flashRef.current, 'opacity', (0.65 * flash(lastAge, 90, 650)).toFixed(3));
     setData(statusRef.current, 'typing', structure.typingId !== null ? '1' : '0');
   });
 
-  const contact = track?.artists[0] ?? 'Unknown';
+  const contact = track?.artists[0] ?? '';
   const opened = plan.messages[0]?.separator ?? `Today ${clockLabel(0, seed)}`;
 
   return (
     <div className="msg-thread">
       <div className="scene-floor" aria-hidden />
-      {/* The artwork hangs further back in the room, like a second screen. */}
-      <Rig
-        className="msg-thread__art"
-        drift={{ rotY: -16, rotX: 2, z: -260, ampY: 1.2, ampX: 0.5, ampLift: 6, phase: 2.1 }}
-      >
-        <EdgePanel intensity="quiet" radius={10} lightAngle={-25}>
-          <div className="msg-thread__art-inner">
-            <Artwork track={track} />
-          </div>
-        </EdgePanel>
-      </Rig>
-
       <Rig className="msg-thread__rig" drift={{ rotY: 5, rotX: 1.6, ampY: 1.4 }}>
         <div className="msg-thread__kick" ref={kickRef}>
           <EdgePanel
@@ -243,9 +258,7 @@ export function Thread({
           >
             <header className="thread-head">
               <div className="thread-head__who">
-                <div className="thread-head__avatar">
-                  <Artwork track={track} size={34} />
-                </div>
+                <div className="thread-head__avatar">{initials(contact)}</div>
                 <div>
                   <div className="thread-head__name">{contact}</div>
                   <div className="thread-head__status" ref={statusRef} data-typing="0">
@@ -276,10 +289,10 @@ export function Thread({
                   {it.kind === 'intro' && (
                     <div className="thread-intro">
                       <div className="thread-intro__avatar">
-                        <Artwork track={track} size={64} />
+                        <Artwork track={track} />
                       </div>
-                      <div className="thread-intro__name">{contact}</div>
-                      <div className="thread-intro__meta">iMessage · {opened}</div>
+                      <div className="thread-intro__name">{track?.title ?? ''}</div>
+                      <div className="thread-intro__meta">{opened}</div>
                     </div>
                   )}
                   {it.kind === 'sep' && <Separator label={it.label} />}
@@ -288,7 +301,6 @@ export function Thread({
                   {it.kind === 'receipt' && <Receipt m={it.m} getTime={getTime} seed={seed} />}
                 </div>
               ))}
-              <div className="thread-fade" aria-hidden />
             </div>
 
             <footer className="compose">
@@ -296,9 +308,13 @@ export function Thread({
                 <Icon name="plus" />
               </div>
               <div className="compose__field" ref={composeRef} data-state="empty">
-                <span className="compose__placeholder">iMessage</span>
-                <span className="compose__text" ref={composeTextRef} />
-                <span className="compose__caret" ref={caretRef} />
+                <span className="compose__placeholder">Message</span>
+                <span className="compose__scroll">
+                  <span className="compose__line">
+                    <span className="compose__text" ref={composeTextRef} dir="auto" />
+                    <span className="compose__caret" ref={caretRef} />
+                  </span>
+                </span>
               </div>
               <div className="compose__send" ref={sendRef} data-active="0" aria-hidden>
                 <Icon name="arrowUp" size={14} />
@@ -311,11 +327,62 @@ export function Thread({
   );
 }
 
+const paddings = new WeakMap<Element, string>();
+/** A bubble's inner padding (read once: it never changes for the same bubble's font). */
+function getPadding(item: HTMLElement): string {
+  const b = item.firstElementChild;
+  if (!b) return '0';
+  let p = paddings.get(b);
+  if (p === undefined) paddings.set(b, (p = getComputedStyle(b).paddingLeft));
+  return p;
+}
+
+/** "Afterglow Demo Session" → "AD". */
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => [...w][0]!.toUpperCase())
+    .join('');
+
+/** Where the compose field's text sits, measured from the thread it sends into. */
+function useComposeGeometry(
+  bodyRef: RefObject<HTMLElement | null>,
+  fieldRef: RefObject<HTMLElement | null>,
+) {
+  const geo = useRef({ textLeft: 0, mid: 0, width: 0 });
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const field = fieldRef.current;
+    const bar = field?.offsetParent as HTMLElement | null;
+    if (!body || !field || !bar) return;
+    const read = () => {
+      const rest = body.offsetTop + body.offsetHeight - 86;
+      geo.current = {
+        textLeft:
+          bar.offsetLeft +
+          field.offsetLeft +
+          parseFloat(getComputedStyle(field).paddingLeft) -
+          body.offsetLeft,
+        mid: bar.offsetTop + field.offsetTop + field.offsetHeight / 2 - rest,
+        width: body.clientWidth,
+      };
+    };
+    const ro = new ResizeObserver(read);
+    ro.observe(body);
+    ro.observe(field);
+    read();
+    return () => ro.disconnect();
+  }, [bodyRef, fieldRef]);
+  return geo;
+}
+
 /** Reveal an incoming bubble through a rounded window growing out of the typing bubble. */
 function morph(el: HTMLElement, age: number, s: number, size: Box, from: Box) {
   const bubble = el.firstElementChild as HTMLElement | null;
   if (!bubble) return;
-  const text = bubble.firstElementChild as HTMLElement | null;
+  const text = bubble.querySelector<HTMLElement>('.bubble__text');
   if (age > 900) {
     setStyle(bubble, 'clipPath', '');
     setStyle(text, 'opacity', '');
@@ -332,7 +399,7 @@ function morph(el: HTMLElement, age: number, s: number, size: Box, from: Box) {
     bleed: 12,
   });
   setStyle(bubble, 'clipPath', clip);
-  setStyle(text, 'opacity', smoothstep(60, 260, age).toFixed(3));
+  setStyle(text, 'opacity', smoothstep(0, 130, age).toFixed(3));
 }
 
 function Separator({ label }: { label: string }) {

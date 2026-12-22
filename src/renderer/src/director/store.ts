@@ -23,8 +23,11 @@ interface DirectorState {
 
   setMode(mode: DirectorMode): void;
   toggleMode(): void;
-  /** Never show this scene for the section that's playing; pick the next best. */
-  skip(sceneId: string): void;
+  /**
+   * Never show this scene for the section that's playing; pick the next best. When that was the
+   * last of `sceneCount` scenes the skips here are lifted instead (returns true).
+   */
+  skip(sceneId: string, sceneCount?: number): boolean;
   clearSkips(): void;
 }
 
@@ -64,17 +67,18 @@ export const useDirector = create<DirectorState>((set, get) => ({
   toggleMode() {
     get().setMode(get().mode === 'auto' ? 'manual' : 'auto');
   },
-  skip(sceneId) {
+  skip(sceneId, sceneCount = Infinity) {
     const { sectionIndex, excluded, plan } = get();
-    if (sectionIndex < 0 || !plan) return;
+    if (sectionIndex < 0 || !plan) return false;
     // Skip it for every section of the current cue, so the replacement can actually play.
     const cue = plan.cues.find((c) => c.sections.includes(sectionIndex));
     const next = { ...excluded };
-    for (const i of cue?.sections ?? [sectionIndex]) {
-      next[i] = [...new Set([...(next[i] ?? []), sceneId])];
-    }
+    const here = cue?.sections ?? [sectionIndex];
+    const all = here.some((i) => new Set([...(next[i] ?? []), sceneId]).size >= sceneCount);
+    for (const i of here) next[i] = all ? [] : [...new Set([...(next[i] ?? []), sceneId])];
     set({ excluded: next, mode: 'auto' });
     persistMode('auto');
+    return all;
   },
   clearSkips() {
     set({ excluded: {} });
